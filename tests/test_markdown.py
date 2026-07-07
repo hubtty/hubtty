@@ -82,9 +82,19 @@ def _pr_message(app, body, *, draft=True, comments=()):
 
 
 @pytest.fixture(params=['pr_message', 'diff_comment'])
-def comment_widget(request):
+def comment_layout(request):
+    return request.param
+
+
+@pytest.fixture
+def comment_indent(comment_layout):
+    return 2 if comment_layout == 'diff_comment' else 0
+
+
+@pytest.fixture
+def comment_widget(comment_layout):
     def build(app, body):
-        if request.param == 'diff_comment':
+        if comment_layout == 'diff_comment':
             return build_comment_widget(app, {'author': 'Reviewer', 'body': body},
                                         repository_name='owner/repo')
         return _pr_message(app, body)
@@ -147,8 +157,8 @@ def test_pr_message_keeps_inline_comment_location_with_plain_prose():
 
 def test_diff_comment_with_only_prose_keeps_single_text_widget():
     widget = build_comment_widget(_mock_app(), {'author': 'Reviewer', 'body': 'prose'})
-    assert isinstance(widget.original_widget, mywid.HyperText)
-    assert widget.render((40,)).text[0].rstrip() == b'Reviewer: prose'
+    assert isinstance(widget.contents[-1][0].base_widget, mywid.HyperText)
+    assert widget.render((40,)).text[0].rstrip() == b'  Reviewer: prose'
 
 
 def test_diff_comment_keeps_blank_line_between_fences():
@@ -156,16 +166,18 @@ def test_diff_comment_keeps_blank_line_between_fences():
     widget = build_comment_widget(_mock_app(), {'author': 'Reviewer', 'body': body})
     canvas = widget.render((40,))
     assert [row.rstrip() for row in canvas.text] == [
-        b'Reviewer:', b'```', b'first', b'```', b'', b'```', b'second', b'```',
+        b'  Reviewer:', b'  ```', b'  first', b'  ```', b'', b'  ```', b'  second', b'  ```',
     ]
     rows = list(canvas.content())
-    assert rows[4] == [('comment', None, b' ' * 40)]
+    assert rows[4] == [('comment-border', None, b' '), (None, None, b' '),
+                       ('comment', None, b' ' * 38)]
     assert rows[3][-1][0] == rows[5][-1][0] == 'md-blockcode'
 
 
-def test_leading_prose_keeps_header_spacing_before_code(comment_widget):
+def test_leading_prose_keeps_header_spacing_before_code(comment_widget, comment_indent):
     def rows(body):
-        return [row.rstrip() for row in comment_widget(_mock_app(), body).render((40,)).text]
+        return [row[comment_indent:].rstrip()
+                for row in comment_widget(_mock_app(), body).render((40,)).text]
 
     prose_rows = rows('prose')
     assert prose_rows[-1] == b''
@@ -174,18 +186,22 @@ def test_leading_prose_keeps_header_spacing_before_code(comment_widget):
     ]
 
 
-def test_code_widget_background_covers_every_cell(comment_widget):
+def test_code_widget_background_covers_every_content_cell(comment_widget, comment_indent):
     widget = comment_widget(_mock_app(), '```python\nprint(1)\n\n```')
     width = 40
     canvas = widget.render((width,))
     expected = [b'```python', b'print(1)', b'', b'```']
-    assert canvas.text[1:] == [row.ljust(width) for row in expected]
+    assert canvas.text[1:] == [(b' ' * comment_indent + row).ljust(width) for row in expected]
 
     rows = list(canvas.content())[1:]
+    if comment_indent:
+        assert all(row[:2] == [('comment-border', None, b' '), (None, None, b' ')]
+                   for row in rows)
+        rows = [row[2:] for row in rows]
     attrs = {attr for row in rows for attr, _, _ in row}
     assert attrs == {'md-blockcode', 'syn-comment-on-md-blockcode',
                      'syn-builtin-on-md-blockcode', 'syn-number-on-md-blockcode'}
-    assert rows[2] == [('md-blockcode', None, b' ' * width)]
+    assert rows[2] == [('md-blockcode', None, b' ' * (width - comment_indent))]
     assert all(row[-1][0] == 'md-blockcode' for row in rows)
 
 
@@ -206,7 +222,7 @@ def test_code_renderers_preserve_whitespace(enabled):
     ('unknownlang', True, False),
     ('', True, False),
 ])
-def test_code_widget_commentlinks(comment_widget, language, enabled, linked):
+def test_code_widget_commentlinks(comment_widget, comment_indent, language, enabled, linked):
     app = _mock_app(syntax_highlighting=enabled)
     app.config.commentlinks = [CommentLink({
         'match': r'^ticket$|^print\(ticket\)$|^```.*$',
@@ -221,19 +237,19 @@ def test_code_widget_commentlinks(comment_widget, language, enabled, linked):
     plain_line = b'linked in owner/repo' if linked else b'ticket'
     expected = [f'```{language}'.encode(), plain_line, b'print(ticket)',
                 plain_line, b'```']
-    assert canvas.text[1:] == [row.ljust(40) for row in expected]
+    assert canvas.text[1:] == [(b' ' * comment_indent + row).ljust(40) for row in expected]
     rows = list(canvas.content())[1:]
     link_attr = 'link-on-md-blockcode'
     assert sum(attr == link_attr for row in rows
                for attr, _, _ in row) == (2 if linked else 0)
     if linked:
-        assert widget.mouse_event((40,), 'mouse press', 1, 0, 2, True)
+        assert widget.mouse_event((40,), 'mouse press', 1, comment_indent, 2, True)
         focused_rows = list(widget.render((40,), focus=True).content())[1:]
-        assert focused_rows[1][0] == ('focused-link-on-md-blockcode', None, plain_line)
-        assert focused_rows[3][0] == (link_attr, None, plain_line)
+        assert ('focused-link-on-md-blockcode', None, plain_line) in focused_rows[1]
+        assert (link_attr, None, plain_line) in focused_rows[3]
 
 
-def test_code_widget_commentlinks_match_literal_tabs(comment_widget):
+def test_code_widget_commentlinks_match_literal_tabs(comment_widget, comment_indent):
     app = _mock_app()
     app.parseInternalURL.return_value = None
     url = 'https://example.invalid/ticket'
@@ -245,14 +261,14 @@ def test_code_widget_commentlinks_match_literal_tabs(comment_widget):
     widget = comment_widget(app, body)
     width = 40
     canvas = widget.render((width,))
-    assert [row.rstrip() for row in canvas.text][1:] == [
+    assert [row[comment_indent:].rstrip() for row in canvas.text[1:]] == [
         b'```python', b'Ticket  link', b'    other', b'print(  x)', b'```',
     ]
     rows = list(canvas.content())
-    assert rows[2][0] == ('link-on-md-blockcode', None, b'Ticket  link')
-    assert rows[4][0] == ('syn-builtin-on-md-blockcode', None, b'print')
-    assert widget.mouse_event((width,), 'mouse press', 1, 0, 2, True)
-    assert widget.mouse_event((width,), 'mouse release', 1, 0, 2, True)
+    assert ('link-on-md-blockcode', None, b'Ticket  link') in rows[2]
+    assert ('syn-builtin-on-md-blockcode', None, b'print') in rows[4]
+    assert widget.mouse_event((width,), 'mouse press', 1, comment_indent, 2, True)
+    assert widget.mouse_event((width,), 'mouse release', 1, comment_indent, 2, True)
     app.openURL.assert_called_once_with(url)
 
 
