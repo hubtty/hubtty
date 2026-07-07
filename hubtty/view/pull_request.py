@@ -18,6 +18,7 @@ import datetime
 import logging
 import os
 import textwrap
+from functools import partial
 
 import urwid
 
@@ -681,9 +682,6 @@ class PullRequestMessageBox(urwid.WidgetWrap):
         row = self.pr_view.commit_rows[self.commit_key]
         row.review_button.openReview(reply_text)
 
-    def _apply_commentlinks(self, markup, context):
-        return apply_commentlinks(self.app, markup, context)
-
     @staticmethod
     def _merge_header_body(header_markup, body):
         """Combine header markup and body markup into a single list.
@@ -703,26 +701,7 @@ class PullRequestMessageBox(urwid.WidgetWrap):
                 combined.extend(body[1:])
         return combined
 
-    def _build_widgets_from_segments(self, segments, context):
-        """Convert a list of render_structured segments into widgets."""
-        widgets = []
-        for seg in segments:
-            if seg[0] == 'text':
-                seg_markup = self._apply_commentlinks(
-                    list(seg[1]), context)
-                widgets.append(mywid.HyperText(seg_markup))
-            else:  # 'details'
-                _, summary, body_markup = seg
-                body_markup = self._apply_commentlinks(
-                    list(body_markup), context)
-                body_widget = mywid.HyperText(body_markup)
-                body_padded = urwid.Padding(body_widget, left=2)
-                widgets.append(
-                    mywid.CollapsibleSection(
-                        summary, body_padded))
-        return widgets
-
-    def _build_inline_comments(self, message, context):
+    def _build_inline_comments(self, message, transform):
         """Build widgets for inline comments attached to this message."""
         inline_comments = {}
         for comment in message.comments:
@@ -752,24 +731,10 @@ class PullRequestMessageBox(urwid.WidgetWrap):
                 if location_str:
                     location_str += ": "
 
-                segments = self.md.render_structured(comment_text)
-                body_widgets = self._build_widgets_from_segments(
-                    segments, context)
-
-                # Prepend location to the first widget's text when
-                # it is a HyperText, otherwise add a separate line.
-                prefix = '\n  %s' % location_str
-                if (body_widgets
-                        and isinstance(body_widgets[0], mywid.HyperText)):
-                    old = body_widgets[0].markup
-                    if isinstance(old, list):
-                        body_widgets[0].set_text([prefix] + old)
-                    else:
-                        body_widgets[0].set_text([prefix, old])
-                else:
-                    body_widgets.insert(0, mywid.HyperText(prefix))
-
-                widgets.extend(body_widgets)
+                segments = self.md.render_structured(
+                    comment_text, code_line_transform=transform)
+                widgets.extend(markdown.build_segment_widgets(
+                    segments, transform, prefix=f'\n  {location_str}'))
         return widgets
 
     def refresh(self, pr, message):
@@ -810,59 +775,52 @@ class PullRequestMessageBox(urwid.WidgetWrap):
             {'repository': self.pr_view.repository_name}
             if hasattr(self.pr_view, 'repository_name') else None)
 
-        segments = self.md.render_structured(message.message)
-        inline_widgets = self._build_inline_comments(message, context)
+        transform = partial(apply_commentlinks, self.app, context=context)
+        segments = self.md.render_structured(message.message, code_line_transform=transform)
 
-        widgets = []
+        if segments[0][0] == 'text':
+            header_markup = self._merge_header_body(header_markup, segments[0][1])
+            header_markup = transform(header_markup)
+            segments = segments[1:]
 
-        # When there are no <details> sections the rendering of
-        # the message body is identical to the old single-HyperText
-        # approach: header + comment body in one widget.
-        has_details = any(s[0] == 'details' for s in segments)
-        if not has_details:
-            body = list(segments[0][1]) if segments else []
-            combined = self._merge_header_body(header_markup, body)
-            combined = self._apply_commentlinks(combined, context)
-            widgets.append(mywid.HyperText(combined))
-        else:
-            # Multiple segments — build a Pile of widgets.
-            first = segments[0]
-            if first[0] == 'text':
-                body = list(first[1])
-                combined = self._merge_header_body(header_markup, body)
-                combined = self._apply_commentlinks(
-                    combined, context)
-                widgets.append(mywid.HyperText(combined))
-                remaining = segments[1:]
-            else:
-                # First segment is <details> — header stands alone.
-                widgets.append(mywid.HyperText(header_markup))
-                remaining = segments
-
-            widgets.extend(
-                self._build_widgets_from_segments(remaining, context))
-
-        # Inline comments as individually collapsible widgets.
-        widgets.extend(inline_widgets)
+        widgets = [mywid.HyperText(header_markup)]
+        widgets.extend(markdown.build_segment_widgets(segments, transform))
+        widgets.extend(self._build_inline_comments(message, transform))
 
         # Rebuild the pile contents.
         del self.pile.contents[:]
         for w in widgets:
             self.pile.contents.append((w, ('pack', None)))
 
-class PrDescriptionBox(mywid.HyperText):
-    def __init__(self, app, message, repository_name=None):
+class PrDescriptionBox(urwid.WidgetWrap):
+    def __init__(self, app, renderer):
         self.app = app
-        self.repository_name = repository_name
-        super().__init__(message)
+        self.md = renderer
+        self.pile = urwid.Pile([])
+        self._description = None
+        super().__init__(self.pile)
 
-    def set_text(self, text):
-        if len(text) == 0:
-            text = [text]
-        context = {'repository': self.repository_name} if self.repository_name else None
-        for commentlink in self.app.config.commentlinks:
-            text = commentlink.run(self.app, text, context)
-        super().set_text(text)
+    def set_description(self, title, body, repository_name=None):
+        description = (title, body, repository_name)
+        if description == self._description:
+            return
+
+        context = {'repository': repository_name} if repository_name else None
+        transform = partial(apply_commentlinks, self.app, context=context)
+        segments = self.md.render_structured(
+            body, code_line_transform=transform, collapse_details=False)
+
+        if segments[0][0] == 'text':
+            heading = [title + '\n\n', *segments[0][1]]
+            segments = segments[1:]
+        else:
+            # The code widget supplies the line break after the blank row.
+            heading = [title + '\n']
+
+        widgets = [mywid.HyperText(transform(heading))]
+        widgets.extend(markdown.build_segment_widgets(segments, transform))
+        self.pile.contents[:] = [(w, self.pile.options('pack')) for w in widgets]
+        self._description = description
 
 @mouse_scroll_decorator.ScrollByWheel
 class PullRequestView(urwid.WidgetWrap):
@@ -975,7 +933,7 @@ class PullRequestView(urwid.WidgetWrap):
             row = urwid.Columns([(12, urwid.Text(('pr-header', l), wrap='clip')), v])
             pr_info.append(row)
         pr_info = urwid.Pile(pr_info)
-        self.pr_description = PrDescriptionBox(app, '')
+        self.pr_description = PrDescriptionBox(app, self.md)
         votes = mywid.Table([])
         self.depends_on = urwid.Pile([])
         self.depends_on_rows = {}
@@ -1100,8 +1058,7 @@ class PullRequestView(urwid.WidgetWrap):
             self.status_label.set_text(('pr-data', stat))
             self.permalink_url = str(pr.html_url)
             self.permalink_label.text.set_text(('pr-data', self.permalink_url))
-            self.pr_description.repository_name = self.repository_name
-            self.pr_description.set_text(["%s\n\n" % pr.title] + self.md.render(pr.body))
+            self.pr_description.set_description(pr.title, pr.body, self.repository_name)
 
             review_states = ['Changes Requested', 'Comment', 'Approved']
             approval_headers = [urwid.Text(('table-header', 'Name'))]

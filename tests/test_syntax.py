@@ -14,8 +14,10 @@
 
 """Tests for hubtty.syntax module."""
 
+import pytest
 from pygments.token import Token
 
+from hubtty import syntax
 from hubtty.syntax import (
     DIFF_LINE_STYLES,
     LIGHT_DIFF_LINE_STYLES,
@@ -28,6 +30,7 @@ from hubtty.syntax import (
     build_light_syntax_palette,
     build_syntax_focus_map,
     build_syntax_palette,
+    highlight_code,
     highlight_file,
     merge_syntax_with_diff,
 )
@@ -483,3 +486,76 @@ class TestBuildSyntaxFocusMap:
         fm = build_syntax_focus_map()
         expected = len(SYNTAX_PALETTE) * (1 + len(DIFF_LINE_STYLES))
         assert len(fm) == expected
+
+
+def test_diff_palette_and_focus_map_exclude_markdown():
+    for styles in (build_syntax_palette(), build_light_syntax_palette(),
+                   build_syntax_focus_map()):
+        assert all('md-blockcode' not in attr for attr in styles)
+
+
+# ------------------------------------------------------------------
+# highlight_code
+# ------------------------------------------------------------------
+
+class TestHighlightCode:
+
+    def test_default_size_limit(self):
+        assert highlight_code('python', 'x' * (512 * 1024 + 1)) == []
+
+    def test_custom_size_limit(self):
+        code = 'print(1)\n'
+        assert highlight_code('python', code, max_file_size=2) == []
+        assert highlight_code('python', code, max_file_size=len(code))
+
+    @pytest.mark.parametrize(('code', 'attr'), [
+        ('def foo():\n', 'syn-keyword'),
+        ('print(1)\n', 'syn-builtin'),
+        ('x = "hello"\n', 'syn-string'),
+        ('# comment\n', 'syn-comment'),
+    ])
+    def test_python_syntax_attrs(self, code, attr):
+        assert attr in {style for style, _ in highlight_code('python', code)}
+
+    def test_yaml_language(self):
+        code = 'key: value\n'
+        assert ''.join(text for _, text in highlight_code('yaml', code)) == code
+
+    @pytest.mark.parametrize(('language', 'code'), [
+        ('unknownlang', 'code'),
+        ('', 'code'),
+        (None, 'code'),
+        ('python', ''),
+        ('python', None),
+        ('text', 'hello world'),
+    ])
+    def test_highlighting_unavailable(self, language, code):
+        assert highlight_code(language, code) == []
+
+    @pytest.mark.parametrize('code', [
+        'def foo():\n    return 42\n',
+        '\n\nprint(1)  \n\n',
+        '\tprint(\tx)\n\tvariable\n',
+        '\n\n',
+        'print(1)',
+    ])
+    def test_preserves_content(self, code):
+        assert ''.join(text for _, text in highlight_code('python', code)) == code
+
+    def test_normalizes_line_endings(self):
+        spans = highlight_code('python', 'x = 1\r\ny = 2\r')
+        assert ''.join(text for _, text in spans) == 'x = 1\ny = 2\n'
+
+    @pytest.mark.parametrize('ending', ['', '\n'])
+    def test_console_preserves_last_line(self, ending):
+        code = '$ echo ok\nok' + ending
+        assert ''.join(text for _, text in highlight_code('console', code)) == code
+
+    @pytest.mark.parametrize('output', ['x = 1\n', 'x = 2\ny = 2\n'])
+    def test_inexact_lexer_output_falls_back_to_plain_text(self, monkeypatch, output):
+        monkeypatch.setattr(syntax, 'lex', lambda *_: iter([(Token.Text, output)]))
+        assert highlight_code('python', 'x = 1\ny = 2\n') == []
+
+    def test_large_unstyled_run_is_one_span(self):
+        code = 'x = y\n' * 30000
+        assert highlight_code('python', code) == [(None, code)]

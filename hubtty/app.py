@@ -1148,7 +1148,7 @@ class PrintKeymapAction(argparse.Action):
 
 class PrintPaletteAction(argparse.Action):
     def __call__(self, parser, namespace, values, option_string=None):
-        for attr in sorted(palette.DEFAULT_PALETTE.keys()):
+        for attr in sorted(name for name, *_ in palette.Palette({}).getPalette()):
             print(attr)
         sys.exit(0)
 
@@ -1185,7 +1185,7 @@ def main():
     parser.add_argument('--print-keymap', nargs=0, action=PrintKeymapAction,
                         help='print the keymap command names to stdout')
     parser.add_argument('--print-palette', nargs=0, action=PrintPaletteAction,
-                        help='print the palette attribute names to stdout')
+                        help='print the default palette attribute names to stdout')
     parser.add_argument('--open', nargs=1, action=OpenPullRequestAction,
                         metavar='URL',
                         help='open the given URL in a running Hubtty')

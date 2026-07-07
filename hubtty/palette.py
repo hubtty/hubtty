@@ -12,6 +12,9 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
+from hubtty import syntax
+
+
 DEFAULT_PALETTE={
     'focused': ['default,standout', ''],
     'header': ['white,bold', 'dark blue'],
@@ -128,7 +131,7 @@ DEFAULT_PALETTE={
     'md-emphasis': ['italics', ''],
     'md-heading': ['underline,bold', ''],
     'md-blockquote': ['light gray', ''],
-    'md-blockcode': ['', 'dark gray'],
+    'md-blockcode': ['default', 'dark gray', '', 'default', '#282828'],
     'md-codespan': ['', 'dark gray'],
     'md-strikethrough': ['strikethrough', ''],
     'md-thematicbreak': ['light gray', ''],
@@ -174,7 +177,7 @@ LIGHT_PALETTE = {
     'filename': ['dark cyan', ''],
     # Markdown
     'md-blockquote': ['dark gray', ''],
-    'md-blockcode': ['', 'light gray'],
+    'md-blockcode': ['default', 'light gray', '', 'default', '#eeeeee'],
     'md-codespan': ['', 'light gray'],
     'md-thematicbreak': ['dark gray', ''],
     'md-list-bullet': ['dark blue', ''],
@@ -185,31 +188,60 @@ LIGHT_PALETTE = {
 
 class Palette:
     def __init__(self, config, light=False):
-        self.palette = {}
-        self.palette.update(DEFAULT_PALETTE)
-        # Syntax highlighting palette entries are generated from
-        # hubtty.syntax so that colour definitions live in one place.
-        # Imported here (rather than at module level) to avoid a
-        # circular import and to ensure every Palette instance —
-        # including light and custom palettes — gets the entries.
-        from hubtty.syntax import build_syntax_palette, build_light_syntax_palette
+        self._light = light
+        self._explicit = {}
+        self._defaults = DEFAULT_PALETTE.copy()
         if light:
-            self.palette.update(build_light_syntax_palette())
+            self._defaults.update(syntax.build_light_syntax_palette())
         else:
-            self.palette.update(build_syntax_palette())
+            self._defaults.update(syntax.build_syntax_palette())
         self.update(config)
 
     def update(self, config):
         d = config.copy()
-        if 'name' in d:
-            del d['name']
-        self.palette.update(d)
+        d.pop('name', None)
+        self._explicit.update(d)
+        self.palette = self._defaults | self._explicit
+
+        # Each pass can unlock aliases to newly generated styles. Start from
+        # defaults and overrides so stale generated styles cannot seed a pass.
+        while True:
+            size = len(self.palette)
+            self.palette.update(syntax.build_markdown_palette(
+                self._resolve_aliases(), self._explicit, light=self._light))
+            if len(self.palette) == size:
+                break
+
+    def _registration_order(self):
+        """Yield palette entries in target-before-alias order."""
+        pending = self.palette.items()
+        registered = set()
+        while pending:
+            deferred = []
+            for name, style in pending:
+                if len(style) == 1 and style[0] not in registered:
+                    deferred.append((name, style))
+                else:
+                    yield name, style
+                    registered.add(name)
+            if len(deferred) == len(pending):
+                # Leave missing targets and cycles for Urwid to report.
+                yield from deferred
+                break
+            pending = deferred
+
+    def _resolve_aliases(self):
+        resolved = {}
+        for name, style in self._registration_order():
+            if len(style) == 1:
+                if style[0] not in resolved:
+                    continue
+                style = resolved[style[0]]
+            resolved[name] = style
+        return resolved
 
     def getPalette(self):
-        ret = []
-        for k,v in self.palette.items():
-            ret.append(tuple([k]+v))
-        return ret
+        return [(name, *style) for name, style in self._registration_order()]
 
     def getPaletteItem(self, name):
         return self.palette.get(name, ['',''])

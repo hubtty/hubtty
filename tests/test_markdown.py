@@ -14,24 +14,31 @@
 
 """Tests for the markdown renderer and related helpers."""
 
+from datetime import datetime
+from types import SimpleNamespace
 from unittest.mock import Mock
 
+import pytest
 import urwid
 
+from hubtty import markdown
+from hubtty.commentlink import CommentLink
 from hubtty.markdown import Renderer
 from hubtty import mywid
-from hubtty.view.pull_request import PullRequestMessageBox
+from hubtty.view.diff import DiffCommitEntry, build_comment_widget
+from hubtty.view.pull_request import PrDescriptionBox, PullRequestMessageBox
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
 
-def _mock_app():
+def _mock_app(syntax_highlighting=True):
     app = Mock()
     app.openURL = Mock()
-    app.config.syntax_highlighting = True
+    app.config.syntax_highlighting = syntax_highlighting
     app.config.max_highlight_size = 512 * 1024
+    app.config.commentlinks = []
     return app
 
 
@@ -60,6 +67,355 @@ def _find_attr(markup, attr):
         for item in markup:
             results.extend(_find_attr(item, attr))
     return results
+
+
+def _pr_message(app, body, *, draft=True, comments=()):
+    app.time.return_value = datetime(2025, 1, 1)
+    app.isOwnAccount.return_value = False
+    pr_view = SimpleNamespace(app=app, md=Renderer(app), last_commit_key=1,
+                              repository_name='owner/repo')
+    message = SimpleNamespace(message=body, author_name='Reviewer',
+                              created=app.time.return_value,
+                              author=SimpleNamespace(email=None),
+                              draft=draft, pending=False, comments=comments)
+    return PullRequestMessageBox(pr_view, None, message)
+
+
+@pytest.fixture(params=['pr_message', 'diff_comment'])
+def comment_widget(request):
+    def build(app, body):
+        if request.param == 'diff_comment':
+            return build_comment_widget(app, {'author': 'Reviewer', 'body': body},
+                                        repository_name='owner/repo')
+        return _pr_message(app, body)
+    return build
+
+
+@pytest.mark.parametrize('language', ['', 'python'])
+def test_pr_message_keyboard_skips_code_blocks_and_blank_separator(language):
+    app = _mock_app()
+    url = 'https://example.invalid'
+    body = (f'```{language}\nprint(1)\n```\n\n'
+            f'```{language}\nprint(2)\n```\n\n[Prose]({url})')
+    widget = _pr_message(app, body, draft=False)
+    widget.reply = Mock()
+    size = (80,)
+    fence = f'```{language}'.encode()
+    assert [row.rstrip() for row in widget.render(size).text][1:8] == [
+        fence, b'print(1)', b'```', b'', fence, b'print(2)', b'```',
+    ]
+    assert widget.move_cursor_to_coords(size, 0, 0)
+
+    widget.keypress(size, 'down')
+    widget.render(size, focus=True)
+    widget.keypress(size, 'enter')
+    app.openURL.assert_called_once_with(url)
+    widget.reply.assert_not_called()
+
+    widget.keypress(size, 'up')
+    widget.render(size, focus=True)
+    widget.keypress(size, 'enter')
+    widget.reply.assert_called_once_with()
+
+
+def test_pr_message_keyboard_skips_prose_after_code_block():
+    app = _mock_app()
+    message = _pr_message(app, '```python\nprint(1)\n```\n\nPlain prose', draft=False)
+    message.reply = Mock()
+    activated = Mock()
+    next_row = urwid.Button('Next row', on_press=activated)
+    pile = urwid.Pile([message, next_row])
+    size = (80,)
+    assert message.move_cursor_to_coords(size, 0, 0)
+
+    pile.keypress(size, 'down')
+    assert pile.focus is next_row
+    pile.keypress(size, 'enter')
+    activated.assert_called_once_with(next_row)
+    message.reply.assert_not_called()
+
+
+def test_pr_message_keeps_inline_comment_location_with_plain_prose():
+    comment = SimpleNamespace(file=SimpleNamespace(path='example.py'),
+                              original_commit_id='0123456789', original_line=10,
+                              message='Plain prose')
+    message = _pr_message(_mock_app(), '', comments=[comment])
+    rows = [row.rstrip() for row in message.render((80,)).text]
+    assert rows[1:] == [b'example.py', b'', b'  0123456, 10: Plain prose', b'']
+    assert not message.pile.contents[-1][0].selectable()
+
+
+def test_diff_comment_with_only_prose_keeps_single_text_widget():
+    widget = build_comment_widget(_mock_app(), {'author': 'Reviewer', 'body': 'prose'})
+    assert isinstance(widget.original_widget, mywid.HyperText)
+    assert widget.render((40,)).text[0].rstrip() == b'Reviewer: prose'
+
+
+def test_diff_comment_keeps_blank_line_between_fences():
+    body = '```\nfirst\n```\n\n```\nsecond\n```'
+    widget = build_comment_widget(_mock_app(), {'author': 'Reviewer', 'body': body})
+    canvas = widget.render((40,))
+    assert [row.rstrip() for row in canvas.text] == [
+        b'Reviewer:', b'```', b'first', b'```', b'', b'```', b'second', b'```',
+    ]
+    rows = list(canvas.content())
+    assert rows[4] == [('comment', None, b' ' * 40)]
+    assert rows[3][-1][0] == rows[5][-1][0] == 'md-blockcode'
+
+
+def test_leading_prose_keeps_header_spacing_before_code(comment_widget):
+    def rows(body):
+        return [row.rstrip() for row in comment_widget(_mock_app(), body).render((40,)).text]
+
+    prose_rows = rows('prose')
+    assert prose_rows[-1] == b''
+    assert rows('prose\n\n```\ncode\n```') == [
+        *prose_rows, b'```', b'code', b'```',
+    ]
+
+
+def test_code_widget_background_covers_every_cell(comment_widget):
+    widget = comment_widget(_mock_app(), '```python\nprint(1)\n\n```')
+    width = 40
+    canvas = widget.render((width,))
+    expected = [b'```python', b'print(1)', b'', b'```']
+    assert canvas.text[1:] == [row.ljust(width) for row in expected]
+
+    rows = list(canvas.content())[1:]
+    attrs = {attr for row in rows for attr, _, _ in row}
+    assert attrs == {'md-blockcode', 'syn-comment-on-md-blockcode',
+                     'syn-builtin-on-md-blockcode', 'syn-number-on-md-blockcode'}
+    assert rows[2] == [('md-blockcode', None, b' ' * width)]
+    assert all(row[-1][0] == 'md-blockcode' for row in rows)
+
+
+@pytest.mark.parametrize('enabled', [True, False], ids=['highlighted', 'plain'])
+def test_code_renderers_preserve_whitespace(enabled):
+    body = '```python\n\n  print(1)  \n\n\n```'
+    renderer = Renderer(_mock_app(syntax_highlighting=enabled))
+    assert _flatten(renderer.render(body)) == body + '\n'
+
+    [(kind, markup)] = renderer.render_structured(body)
+    assert kind == 'code_block'
+    assert _flatten(markup) == body
+
+
+@pytest.mark.parametrize(('language', 'enabled', 'linked'), [
+    ('python', True, True),
+    ('python', False, False),
+    ('unknownlang', True, False),
+    ('', True, False),
+])
+def test_code_widget_commentlinks(comment_widget, language, enabled, linked):
+    app = _mock_app(syntax_highlighting=enabled)
+    app.config.commentlinks = [CommentLink({
+        'match': r'^ticket$|^print\(ticket\)$|^```.*$',
+        'replacements': [{'link': {
+            'text': 'linked in {repository}',
+            'url': 'https://example.invalid/{repository}',
+        }}],
+    })]
+    body = f'```{language}\nticket\nprint(ticket)\nticket\n```'
+    widget = comment_widget(app, body)
+    canvas = widget.render((40,))
+    plain_line = b'linked in owner/repo' if linked else b'ticket'
+    expected = [f'```{language}'.encode(), plain_line, b'print(ticket)',
+                plain_line, b'```']
+    assert canvas.text[1:] == [row.ljust(40) for row in expected]
+    rows = list(canvas.content())[1:]
+    link_attr = 'link-on-md-blockcode'
+    assert sum(attr == link_attr for row in rows
+               for attr, _, _ in row) == (2 if linked else 0)
+    if linked:
+        assert widget.mouse_event((40,), 'mouse press', 1, 0, 2, True)
+        focused_rows = list(widget.render((40,), focus=True).content())[1:]
+        assert focused_rows[1][0] == ('focused-link-on-md-blockcode', None, plain_line)
+        assert focused_rows[3][0] == (link_attr, None, plain_line)
+
+
+def test_code_widget_commentlinks_match_literal_tabs(comment_widget):
+    app = _mock_app()
+    app.parseInternalURL.return_value = None
+    url = 'https://example.invalid/ticket'
+    app.config.commentlinks = [CommentLink({
+        'match': r'^\tticket$',
+        'replacements': [{'link': {'text': 'Ticket\tlink', 'url': url}}],
+    })]
+    body = '```python\n\tticket\n\tother\nprint(\tx)\n```'
+    widget = comment_widget(app, body)
+    width = 40
+    canvas = widget.render((width,))
+    assert [row.rstrip() for row in canvas.text][1:] == [
+        b'```python', b'Ticket  link', b'    other', b'print(  x)', b'```',
+    ]
+    rows = list(canvas.content())
+    assert rows[2][0] == ('link-on-md-blockcode', None, b'Ticket  link')
+    assert rows[4][0] == ('syn-builtin-on-md-blockcode', None, b'print')
+    assert widget.mouse_event((width,), 'mouse press', 1, 0, 2, True)
+    assert widget.mouse_event((width,), 'mouse release', 1, 0, 2, True)
+    app.openURL.assert_called_once_with(url)
+
+
+def test_commit_message_code_widget_background_spacing_and_links():
+    app = _mock_app()
+    app.parseInternalURL.return_value = None
+    app.config.commentlinks = [CommentLink({
+        'match': '^ticket$',
+        'replacements': [{'link': {
+            'text': 'linked in {repository}',
+            'url': 'https://example.invalid/{repository}',
+        }}],
+    })]
+    message = 'Subject\n\nBefore\n\n```python\nticket\nprint(1)\n\n```\n\nAfter'
+    widget = DiffCommitEntry(app, '0123456', message, repository_name='owner/repo')
+    widget.expandContract(None)
+
+    width = 40
+    indent = b' ' * 10
+    canvas = widget.render((width,))
+    expected_body = [b'', b'Before', b'', b'```python', b'linked in owner/repo',
+                     b'print(1)', b'', b'```', b'', b'After', b'']
+    assert canvas.text == [b'  0123456 Subject'.ljust(width),
+                           *((indent + row).ljust(width) for row in expected_body)]
+
+    rows = list(canvas.content())
+    code_rows = rows[4:9]
+    assert all(row[0] == (None, None, indent) for row in code_rows)
+    assert all(row[-1][0] == 'md-blockcode' for row in code_rows)
+    assert all(row[-1][0] is None for row in rows[:4] + rows[9:])
+    assert ('link-on-md-blockcode', None, b'linked in owner/repo') in rows[5]
+    assert widget.mouse_event((width,), 'mouse press', 1, len(indent), 5, True)
+    focused_rows = list(widget.render((width,), focus=True).content())
+    assert ('focused-link-on-md-blockcode', None, b'linked in owner/repo') in focused_rows[5]
+    assert widget.mouse_event((width,), 'mouse release', 1, len(indent), 5, True)
+    app.openURL.assert_called_once_with('https://example.invalid/owner/repo')
+
+
+@pytest.mark.parametrize('description', [False, True], ids=['commit', 'pr-description'])
+@pytest.mark.parametrize('body', [
+    '> ```\n> nested\n> ```',
+    '- Item\n\n  ```\n  nested\n  ```',
+    '<details>\n<summary>More</summary>\n\n```\nnested\n```\n\n</details>',
+], ids=['blockquote', 'list', 'details'])
+def test_nested_code_stays_inline(body, description):
+    app = _mock_app()
+    if description:
+        widget = PrDescriptionBox(app, Renderer(app))
+        widget.set_description('Subject', body)
+    else:
+        widget = DiffCommitEntry(app, '0123456', 'Subject\n\n' + body)
+        widget.expandContract(None)
+    [code_row] = [row for row in widget.render((40,)).content()
+                  if ('md-blockcode', None, b'nested') in row]
+    assert code_row[-1][0] is None
+
+
+@pytest.mark.parametrize('intro', ['', 'Before\n\n'], ids=['fence-first', 'prose-first'])
+def test_pr_description_code_background_fills_only_grid_cell(intro):
+    app = _mock_app()
+    description = PrDescriptionBox(app, Renderer(app))
+    description.set_description('Title', intro + '```go\nvalue := 1\n\n```\n\nAfter')
+    panel_width, gap, width = 80, 2, 170
+    grid = urwid.GridFlow([urwid.Text('Metadata'), description],
+                          cell_width=panel_width, h_sep=gap, v_sep=1, align='left')
+    canvas = grid.render((width,))
+    start = panel_width + gap
+    end = start + panel_width
+    before = [b'Title', b''] + ([b'Before', b''] if intro else [])
+    code = [b'```go', b'value := 1', b'', b'```']
+    assert [row[start:end].rstrip() for row in canvas.text] == [
+        *before, *code, b'', b'After', b'',
+    ]
+    assert canvas.text[0].startswith(b'Metadata')
+
+    rows = list(canvas.content())
+    fence_rows = rows[len(before):len(before) + len(code)]
+    assert ('syn-number-on-md-blockcode', None, b'1') in fence_rows[1]
+    for i, row in enumerate(rows):
+        attrs = [attr for attr, _, text in row for _ in text]
+        if len(before) <= i < len(before) + len(code):
+            assert attrs[:start] == [None] * start
+            assert attrs[end:] == [None] * (width - end)
+            assert attrs[end - 1] == 'md-blockcode'
+            assert all(attr and attr.endswith('md-blockcode') for attr in attrs[start:end])
+        else:
+            assert attrs == [None] * width
+    assert ('md-blockcode', None, b' ' * panel_width) in fence_rows[2]
+
+
+def test_pr_description_unchanged_refresh_keeps_focused_link():
+    app = _mock_app()
+    widget = PrDescriptionBox(app, Renderer(app))
+    url = 'https://example.invalid/second'
+    body = f'```\ncode\n```\n\n[First](https://example.invalid/first) [Second]({url})'
+    size = (80,)
+    widget.set_description('Title', body, 'owner/repo')
+    widget.keypress(size, 'down')
+    widget.keypress(size, 'down')
+    assert any(('focused-link', None, b'Second') in row
+               for row in widget.render(size, focus=True).content())
+
+    widget.set_description('Title', body, 'owner/repo')
+    widget.render(size, focus=True)
+    widget.keypress(size, 'enter')
+    app.openURL.assert_called_once_with(url)
+
+
+@pytest.mark.parametrize(('title', 'body', 'repository', 'expected'), [
+    ('New title', 'ticket', 'owner/repo', b'New title'),
+    ('Title', 'New body', 'owner/repo', b'New body'),
+    ('Title', 'ticket', 'owner/other', b'linked in owner/other'),
+])
+def test_pr_description_refresh_renders_changed_inputs(title, body, repository, expected):
+    app = _mock_app()
+    app.config.commentlinks = [CommentLink({
+        'match': r'\bticket\b',
+        'replacements': [{'link': {
+            'text': 'linked in {repository}',
+            'url': 'https://example.invalid/{repository}',
+        }}],
+    })]
+    widget = PrDescriptionBox(app, Renderer(app))
+    widget.set_description('Title', 'ticket', 'owner/repo')
+    widget.set_description(title, body, repository)
+    assert expected in [row.rstrip() for row in widget.render((80,)).text]
+
+
+def test_pr_description_commentlinks_remain_clickable_in_prose_and_code():
+    app = _mock_app()
+    app.parseInternalURL.return_value = None
+    app.config.commentlinks = [CommentLink({
+        'match': r'\bticket\b',
+        'replacements': [{'link': {
+            'text': 'linked in {repository}',
+            'url': 'https://example.invalid/{repository}',
+        }}],
+    })]
+    widget = PrDescriptionBox(app, Renderer(app))
+    widget.set_description('Title', 'ticket\n\n```python\nticket\n```', 'owner/repo')
+    rows = list(widget.render((80,)).content())
+    label = b'linked in owner/repo'
+    for attr in ('link', 'link-on-md-blockcode'):
+        [index] = [i for i, row in enumerate(rows) if (attr, None, label) in row]
+        assert widget.mouse_event((80,), 'mouse press', 1, 0, index, True)
+        assert widget.mouse_event((80,), 'mouse release', 1, 0, index, True)
+    assert app.openURL.call_count == 2
+    app.openURL.assert_called_with('https://example.invalid/owner/repo')
+
+
+def test_code_widget_preserves_explicit_text_color_and_prose_links(comment_widget):
+    app = _mock_app()
+    app.config.commentlinks = [
+        CommentLink({'match': '^color$',
+                     'replacements': [{'text': {'text': 'colored', 'color': 'link'}}]}),
+        CommentLink({'match': '^ticket$', 'replacements': [{'link': {
+            'text': 'prose link', 'url': 'https://example.invalid',
+        }}]}),
+    ]
+    widget = comment_widget(app, '```python\ncolor\n```\n\nticket\n')
+    rows = list(widget.render((40,)).content())
+    assert ('link', None, b'colored') in rows[2]
+    assert any(('link', None, b'prose link') in row for row in rows[4:])
 
 
 # ---------------------------------------------------------------------------
@@ -161,32 +517,79 @@ class TestRenderBasic:
 
     def test_code_block_with_lang(self):
         result = self.r.render('```python\nprint(1)\n```')
-        # Fence markers stay in the plain 'md-blockcode' style.
-        attrs = _find_attr(result, 'md-blockcode')
-        joined = ''.join(attrs)
-        assert 'python' in joined
-        # The code itself is syntax-highlighted rather than wrapped
-        # in 'md-blockcode', but the text is still present.
-        assert 'print(1)' in _flatten(result)
-        assert any('print' in a for a in _find_attr(result, 'syn-builtin'))
-        assert any('1' in a for a in _find_attr(result, 'syn-number'))
+        flat = _flatten(result)
+        assert 'python' in flat
+        assert 'print(1)' in flat
+        # Fence lines use the comment style
+        fences = _find_attr(result, 'syn-comment-on-md-blockcode')
+        assert any('```python' in f for f in fences)
+        # Highlighted tokens get combined attrs
+        builtins = _find_attr(result, 'syn-builtin-on-md-blockcode')
+        assert any('print' in b for b in builtins)
 
     def test_code_block_with_unknown_lang(self):
-        result = self.r.render('```not-a-real-language\nsome text\n```')
-        # Falls back to the plain, fully-highlighted block.
+        result = self.r.render('```unknownlang\nsome code\n```')
         attrs = _find_attr(result, 'md-blockcode')
         joined = ''.join(attrs)
-        assert 'not-a-real-language' in joined
-        assert 'some text' in joined
+        assert 'some code' in joined
 
-    def test_code_block_highlighting_disabled(self):
-        self.r.app.config.syntax_highlighting = False
-        result = self.r.render('```python\nprint(1)\n```')
+    def test_code_block_syntax_highlighting_disabled(self):
+        app = _mock_app(syntax_highlighting=False)
+        r = Renderer(app)
+        result = r.render('```python\nprint(1)\n```')
         attrs = _find_attr(result, 'md-blockcode')
         joined = ''.join(attrs)
-        assert 'python' in joined
         assert 'print(1)' in joined
-        assert _find_attr(result, 'syn-builtin') == []
+        # No syntax attrs when disabled
+        builtins = _find_attr(result, 'syn-builtin-on-md-blockcode')
+        assert len(builtins) == 0
+
+    @pytest.mark.parametrize('at_limit', [True, False], ids=['at-limit', 'over-limit'])
+    def test_tabbed_code_highlight_size_boundary(self, at_limit):
+        source = '\tprint(1)\n\tvariable\n'
+        self.r.app.config.max_highlight_size = len(source) if at_limit else len(source) - 1
+        transform = Mock(side_effect=lambda line: line)
+        markup = self.r.render(f'```python\n{source}```', code_line_transform=transform)
+        assert source.expandtabs(4) in _flatten(markup)
+        if at_limit:
+            assert _find_attr(markup, 'syn-builtin-on-md-blockcode') == ['print']
+            transform.assert_called_once_with(['\tvariable'])
+        else:
+            assert not _find_attr(markup, 'syn-builtin-on-md-blockcode')
+            transform.assert_not_called()
+
+    def test_multiline_code_tabs(self):
+        source = 'a\n\tx\nab\n\ty\n'
+        for language in ('', 'python'):
+            result = self.r.render('```' + language + '\n' + source + '```')
+            assert source.expandtabs(4) in _flatten(result)
+            assert '\t' not in _flatten(result)
+
+    @pytest.mark.parametrize('enabled', [True, False])
+    def test_blockquote_fence_prefixes_every_source_line(self, enabled):
+        source = '> ```python\n>\n> print(1)\n>\n> ```\n'
+        markup = Renderer(_mock_app(enabled)).render(source)
+        assert _flatten(markup) == '│ ```python\n│ \n│ print(1)\n│ \n│ ```\n'
+        if enabled:
+            assert _find_attr(markup, 'syn-builtin-on-md-blockcode') == ['print']
+
+    def test_nested_blockquote_fence_has_both_prefixes(self):
+        source = '> > ```python\n> > a\n> > b\n> > ```'
+        assert _flatten(self.r.render(source)) == '│ │ ```python\n│ │ a\n│ │ b\n│ │ ```\n'
+
+    def test_nested_blockquote_code_commentlinks_skip_multiline_strings(self):
+        commentlink = CommentLink({
+            'match': '^ticket$',
+            'replacements': [{'link': {
+                'text': 'linked', 'url': 'https://example.invalid',
+            }}],
+        })
+        source = '> > ```python\n> > ticket\n> > """start\n> > ticket\n> > end"""\n> > ```'
+        markup = self.r.render(source, code_line_transform=lambda line: commentlink.run(
+            self.r.app, line))
+        assert _flatten(markup) == '│ │ ```python\n│ │ linked\n│ │ """start\n│ │ ticket\n│ │ end"""\n│ │ ```\n'
+        assert 'ticket' in _find_attr(markup, 'syn-string-on-md-blockcode')
+        assert len(mywid.HyperText(markup).selectable_items) == 1
 
     def test_inline_code(self):
         result = self.r.render('Use `foo()` here')
@@ -359,6 +762,98 @@ class TestRenderStructured:
         assert len(segments) == 1
         assert segments[0][0] == 'text'
         assert 'Hello world' in _flatten(segments[0][1])
+
+    def test_code_block_segment(self):
+        md = 'Before\n\n```python\ndef f():\n    pass\n```\n\nAfter\n'
+        segments = self.r.render_structured(md)
+        types = [s[0] for s in segments]
+        assert types == ['text', 'code_block', 'text']
+
+        # Text segments contain surrounding content.
+        assert 'Before' in _flatten(segments[0][1])
+        assert 'After' in _flatten(segments[2][1])
+
+        # Code block segment contains the code.
+        code_flat = _flatten(segments[1][1])
+        assert 'def f()' in code_flat
+
+    @pytest.mark.parametrize('max_size', [9, 8], ids=['at-limit', 'over-limit'])
+    def test_code_block_preserves_metadata_and_size_limit(self, max_size):
+        md = '```python linenums\nprint(1)\n```'
+        self.r.app.config.max_highlight_size = max_size
+        [(kind, markup)] = self.r.render_structured(md)
+        assert kind == 'code_block'
+        assert _flatten(markup) == md
+        expected = ['print'] if max_size == len('print(1)\n') else []
+        assert _find_attr(markup, 'syn-builtin-on-md-blockcode') == expected
+
+    def test_code_block_only(self):
+        md = '```yaml\nkey: value\n```\n'
+        segments = self.r.render_structured(md)
+        assert len(segments) == 1
+        assert segments[0][0] == 'code_block'
+        assert 'key: value' in _flatten(segments[0][1])
+
+    @pytest.mark.parametrize('closed', [False, True], ids=['unclosed', 'closed'])
+    def test_nested_details_without_collapsing_follow_source_order(self, closed):
+        md = ('<details>\n\nOuter\n\n<details>\n\nInner\n\n'
+              '```\ninside inner\n```')
+        expected_lines = ['Outer', 'Inner', '```', 'inside inner', '```']
+        if closed:
+            md += ('\n\n</details>\n\n```\ninside outer\n```'
+                   '\n\n</details>\n\n```\noutside\n```')
+            expected_lines.extend(['```', 'inside outer', '```'])
+
+        [(kind, markup), *remaining] = self.r.render_structured(md, collapse_details=False)
+        assert kind == 'text'
+        assert [line for line in _flatten(markup).splitlines() if line] == expected_lines
+        if closed:
+            [(kind, markup)] = remaining
+            assert kind == 'code_block'
+            assert _flatten(markup) == '```\noutside\n```'
+        else:
+            assert remaining == []
+
+    @pytest.mark.parametrize('collapse', [False, True], ids=['inline', 'collapsed'])
+    def test_complete_html_details_does_not_nest_following_fence(self, collapse):
+        md = ('<DETAILS open>\n<summary>First</summary>\n'
+              '<p>HTML body</p>\n</DETAILS>\n'
+              '<details><summary>Second</summary></details>\n\n'
+              '```go\nvalue := 1\n```')
+        segments = self.r.render_structured(md, collapse_details=collapse)
+        assert [segment[0] for segment in segments] == (
+            ['details', 'details', 'text', 'code_block'] if collapse
+            else ['text', 'code_block']
+        )
+        if collapse:
+            assert [segment[1] for segment in segments[:2]] == ['First', 'Second']
+        assert not _flatten(segments[-2][1]).strip()
+        assert _flatten(segments[-1][1]) == '```go\nvalue := 1\n```'
+
+    @pytest.mark.parametrize('collapse', [False, True], ids=['inline', 'collapsed'])
+    def test_non_details_html_does_not_nest_following_fence(self, collapse):
+        md = '<details-extra>\nHTML body\n</details-extra>\n\n```\ncode\n```'
+        segments = self.r.render_structured(md, collapse_details=collapse)
+        assert [segment[0] for segment in segments] == ['text', 'code_block']
+
+    @pytest.mark.parametrize('collapse', [False, True], ids=['inline', 'collapsed'])
+    @pytest.mark.parametrize('method', ['feed', 'close'])
+    def test_html_parser_failure_ignores_block(self, collapse, method, monkeypatch):
+        parse = getattr(markdown._DetailsTags, method)
+
+        def fail_after_parsing(parser, *args):
+            parse(parser, *args)
+            assert parser.tags == [('open', (1, 0))]
+            raise ValueError('simulated HTML parser failure')
+
+        monkeypatch.setattr(markdown._DetailsTags, method, fail_after_parsing)
+        md = ('Before\n\n<details>\n<summary>Ignored</summary>\n\nAfter\n\n'
+              '```\ncode\n```')
+        segments = self.r.render_structured(md, collapse_details=collapse)
+
+        assert [kind for kind, _ in segments] == ['text', 'code_block']
+        assert _flatten(segments[0][1]).split() == ['Before', 'After']
+        assert _flatten(segments[1][1]) == '```\ncode\n```'
 
     def test_empty_text(self):
         segments = self.r.render_structured('')

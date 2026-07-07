@@ -16,6 +16,7 @@
 
 import functools
 import logging
+from itertools import groupby
 
 from pygments import lex
 from pygments.lexers import get_lexer_by_name, get_lexer_for_filename, TextLexer
@@ -64,14 +65,14 @@ SYNTAX_PALETTE = {
     'syn-decorator':     ['dark magenta', ''],
 }
 
-# Diff line styles that get background tinting.
+# Diff line backgrounds.
 # Values are (bg_16color, bg_highcolor).
 DIFF_LINE_STYLES = {
     'added-line': ('dark green', '#204020'),
     'removed-line': ('dark red', '#402020'),
 }
 
-# Light-theme diff backgrounds (softer tints suitable for light terminals).
+# Diff line backgrounds for light terminals.
 LIGHT_DIFF_LINE_STYLES = {
     'added-line': ('light green', '#c8e6c8'),
     'removed-line': ('light red', '#e6c8c8'),
@@ -84,6 +85,9 @@ _FG_ADJUST = {
     ('dark gray', 'dark red'): 'light gray',
     ('dark gray', 'dark green'): 'light gray',
     ('dark cyan', 'dark green'): 'light cyan',
+    ('dark gray', 'dark gray'): 'light gray',
+    ('dark green', 'dark gray'): 'light green',
+    ('dark magenta', 'dark gray'): 'light magenta',
 }
 
 # Light-theme foreground adjustments.
@@ -178,37 +182,44 @@ def highlight_file(filename, content, max_file_size=DEFAULT_MAX_FILE_SIZE):
     return _highlight_with_lexer(lexer, content)
 
 
-def highlight_code(content, language, max_file_size=DEFAULT_MAX_FILE_SIZE):
-    """Highlight *content* by explicit *language* name.
+def highlight_code(language, content, max_file_size=DEFAULT_MAX_FILE_SIZE):
+    """Return coalesced (syntax attribute or None, text) spans.
 
-    Used for markdown fenced code blocks (e.g. ```` ```python ````),
-    where the language is given directly rather than inferred from a
-    filename.
-
-    Args:
-        content:       Code text (``str``).
-        language:      Pygments lexer name/alias (e.g. ``'python'``).
-        max_file_size: Skip content larger than this (bytes).
-
-    Returns:
-        ``dict[int, markup]`` — 1-based line number → urwid text
-        markup.  Empty if *language* is blank/unrecognized, or the
-        resolved lexer is a plain-text lexer.
+    Return an empty list for empty content, unsupported languages, content
+    exceeding *max_file_size*, or lexer output that does not preserve the
+    normalized source. Leave tabs intact for callers that match source text.
     """
-    if not content or not language or len(content) > max_file_size:
-        return {}
+    if not language or not content or len(content) > max_file_size:
+        return []
 
     content = content.replace('\r\n', '\n').replace('\r', '\n')
 
     try:
-        lexer = get_lexer_by_name(language, stripall=False)
+        lexer = get_lexer_by_name(language, stripall=False, stripnl=False,
+                                  ensurenl=False)
     except ClassNotFound:
-        return {}
+        return []
 
     if isinstance(lexer, TextLexer):
-        return {}
+        return []
 
-    return _highlight_with_lexer(lexer, content)
+    # Some lexers only emit newline-terminated lines.
+    added_newline = not content.endswith('\n')
+    lex_input = content + '\n' if added_newline else content
+    tokens = ((_token_to_attr(token_type), value)
+              for token_type, value in lex(lex_input, lexer) if value)
+    spans = [(attr, ''.join(text for _, text in run))
+             for attr, run in groupby(tokens, key=lambda span: span[0])]
+    if ''.join(text for _, text in spans) != lex_input:
+        return []
+
+    if added_newline:
+        attr, text = spans[-1]
+        if text == '\n':
+            spans.pop()
+        else:
+            spans[-1] = (attr, text[:-1])
+    return spans
 
 
 def _simplify_markup(markup):
@@ -388,6 +399,30 @@ def build_light_syntax_palette():
         diff_styles=LIGHT_DIFF_LINE_STYLES,
         fg_adjust=_LIGHT_FG_ADJUST,
     )
+
+
+def build_markdown_palette(resolved_palette, explicit, *, light=False):
+    """Combine resolved syntax and link foregrounds with the code background."""
+    code = resolved_palette.get('md-blockcode')
+    if code is None:
+        return {}
+    bg = code[1]
+    bg_hi = code[4] if len(code) > 4 else bg
+    fg_adjust = _LIGHT_FG_ADJUST if light else _FG_ADJUST
+    entries = {}
+    for attr in (*SYNTAX_PALETTE, 'link', 'focused-link'):
+        combined = f'{attr}-on-md-blockcode'
+        if combined in explicit or attr not in resolved_palette:
+            continue
+        style = resolved_palette[attr]
+        fg = style[0]
+        mono = style[2] if len(style) > 2 else ''
+        fg_hi = style[3] if len(style) > 3 else fg
+        if attr not in explicit:
+            fg = fg_adjust.get((fg, bg), fg)
+            fg_hi = fg
+        entries[combined] = [fg, bg, mono, fg_hi, bg_hi]
+    return entries
 
 
 @functools.lru_cache(maxsize=1)
