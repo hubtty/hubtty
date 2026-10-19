@@ -22,6 +22,7 @@ import sys
 from xdg import BaseDirectory
 import yaml
 
+from urwid.str_util import calc_width
 import voluptuous as v
 
 import hubtty.auth
@@ -118,6 +119,14 @@ class ConfigSchema:
                                              'disabled', None),
                    v.Optional('thresholds'): thresholds}
 
+    @staticmethod
+    def _validate_tab_marker(marker):
+        if marker and (not marker.isprintable()
+                       or calc_width(marker, 0, len(marker)) != 1):
+            raise v.Invalid(
+                'must be empty or printable and exactly one terminal column wide')
+        return marker
+
     def getSchema(self, data):
         schema = v.Schema({v.Required('servers'): self.servers,
                            'palettes': self.palettes,
@@ -133,6 +142,7 @@ class ConfigSchema:
                            'diff-view': str,
                            'syntax-highlighting': bool,
                            'max-highlight-size': int,
+                           'tab-marker': v.All(str, self._validate_tab_marker),
                            'hide-comments': self.hide_comments,
                            # 'thread-prs': bool,
                            'display-times-in-utc': bool,
@@ -253,6 +263,7 @@ class Config:
         self.syntax_highlighting = self.config.get('syntax-highlighting', True)
         self.max_highlight_size = self.config.get('max-highlight-size',
                                                    512 * 1024)
+        self.tab_marker = self.config.get('tab-marker', '»')
 
         self.dashboards = collections.OrderedDict()
         for d in self.config.get('dashboards', []):

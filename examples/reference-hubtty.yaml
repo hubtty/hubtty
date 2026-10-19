@@ -209,6 +209,12 @@ commentlinks:
 # Default is 524288 (512 KiB).
 # max-highlight-size: 524288
 
+# Marker used to show tabs in diff views. A nonempty marker must be
+# printable and occupy exactly one terminal column. The default is '»'.
+# tab-marker: '»'
+# Use an empty string to expand tabs to spaces only:
+# tab-marker: ''
+
 # Generated files are collapsed by default in diff views: the filename
 # and a [generated] marker are shown but the diff chunks are hidden.
 # In the pull request view, generated files are grouped into a single
