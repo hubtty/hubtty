@@ -34,6 +34,25 @@ def apply_commentlinks(app, markup, context):
     return markup
 
 
+def _group_comment_replies(comments):
+    """Group replies with visible top-level comments in one diff location."""
+    replies = {comment['id']: [] for _, comment in comments
+               if comment['id'] is not None and comment['in_reply_to'] is None}
+    standalone = []
+    for key, comment in comments:
+        parent_id = comment['in_reply_to']
+        if parent_id in replies:
+            replies[parent_id].append((key, dict(comment, indent_reply=True)))
+        else:
+            standalone.append((key, comment))
+
+    ordered = []
+    for key, comment in standalone:
+        ordered.append((key, comment))
+        ordered.extend(replies.get(comment['id'], ()))
+    return ordered
+
+
 def _comment_header(app, comment, *, inline=True):
     """Return the author + date header markup for a comment dict."""
     author = comment['author']
@@ -52,18 +71,17 @@ def _comment_header(app, comment, *, inline=True):
     return header
 
 
-def _wrap_with_border(content_widget, is_reply=False):
+def _wrap_with_border(content_widget, indent_reply=False):
     """Wrap a comment content widget with a full-height left border.
 
     Uses ``urwid.SolidFill`` so the border spans every row of the
-    comment, including wrapped lines. Reply comments get extra left
-    padding to visually indent them under their parent.
+    comment, including wrapped lines. Grouped replies get extra left
+    padding to indent them under their parent.
     """
     border = urwid.AttrMap(urwid.SolidFill(' '), 'comment-border')
     cols = [(1, border)]
     box_cols = [0]
-    if is_reply:
-        # Extra indent before the border for threaded replies.
+    if indent_reply:
         indent = urwid.AttrMap(urwid.SolidFill(' '), 'comment')
         cols = [(2, indent), (1, border)]
         box_cols = [0, 1]
@@ -76,11 +94,11 @@ def build_comment_widget(app, comment, md=None, repository_name=None):
 
     *comment* is either a plain string (draft) or a dict with
     ``'author'``, ``'body'``, and optionally ``'created'``,
-    ``'in_reply_to'``, and ``'id'`` keys (non-draft).  Returns a
+    ``'is_own'``, and ``'indent_reply'`` keys (non-draft).  Returns a
     widget suitable for embedding in a ``Columns`` row.
 
     A full-height coloured border is drawn on the left edge of the
-    comment.  Reply comments (``in_reply_to`` is set) are indented.
+    comment.  Replies grouped under a visible parent are indented.
 
     An optional *md* ``markdown.Renderer`` instance can be passed to
     avoid creating a new parser for every call.  *repository_name* is
@@ -90,7 +108,7 @@ def build_comment_widget(app, comment, md=None, repository_name=None):
         return urwid.AttrMap(urwid.Text(comment), 'comment')
 
     body = comment['body']
-    is_reply = comment.get('in_reply_to') is not None
+    indent_reply = comment.get('indent_reply', False)
     if md is None:
         md = markdown.Renderer(app)
     context = ({'repository': repository_name}
@@ -108,7 +126,7 @@ def build_comment_widget(app, comment, md=None, repository_name=None):
         widgets = [content]
         widgets.extend(markdown.build_segment_widgets(segments, transform))
         content = urwid.Pile(widgets)
-    return _wrap_with_border(urwid.AttrMap(content, 'comment'), is_reply)
+    return _wrap_with_border(urwid.AttrMap(content, 'comment'), indent_reply)
 
 
 class LineContext:
@@ -466,6 +484,9 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
                 comment_list.append((comment.key, message))
                 comment_lists[key] = comment_list
                 comment_filenames.add(path)
+        for key, comments in comment_lists.items():
+            if key.startswith(('old-', 'new-')):
+                comment_lists[key] = _group_comment_replies(comments)
         repo = gitrepo.get_repo(self.repository_name, self.app.config)
         self._w.contents.append((self.app.header, ('pack', 1)))
         self.file_reminder = self.makeFileReminder()
