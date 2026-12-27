@@ -174,10 +174,50 @@ class DiffContextChunk(DiffChunk):
 class DiffChangedChunk(DiffChunk):
     context = False
 
-class DiffFile:
-    log = logging.getLogger('hubtty.gitrepo')
+log = logging.getLogger('hubtty.gitrepo')
 
-    def __init__(self):
+
+def expand_tabs(markup, tabstop=8, tab_marker='»'):
+    """Expand tabs across strings, ``(attr, text)`` tuples, and lists.
+
+    Text segments share one position on the source line. A nonempty marker
+    occupies one column; an empty marker or ``None`` uses only spaces.
+    """
+    column = 0
+    marker = tab_marker or ' '
+
+    def expand_text(text):
+        nonlocal column
+        parts = text.split('\t')
+        column += len(parts[0])
+        if len(parts) == 1:
+            return text
+
+        expanded = [parts[0]]
+        for part in parts[1:]:
+            padding = tabstop - column % tabstop
+            expanded.extend((marker, ' ' * (padding - 1), part))
+            column += padding + len(part)
+        return ''.join(expanded)
+
+    def expand(item):
+        try:
+            if isinstance(item, str):
+                return expand_text(item)
+            if isinstance(item, list):
+                return [expand(child) for child in item]
+            attr, text = item
+            return attr, expand_text(text)
+        except Exception:
+            log.exception("Error expanding tabs")
+            return item
+
+    return expand(markup)
+
+
+class DiffFile:
+
+    def __init__(self, tab_marker='»'):
         self.newname = 'Unknown File'
         self.oldname = 'Unknown File'
         self.old_empty = False
@@ -189,14 +229,15 @@ class DiffFile:
         self.offset = 0
         self.old_syntax = {}
         self.new_syntax = {}
+        self.tab_marker = tab_marker
 
     def finalize(self):
         if not self.current_chunk:
             return
-        oldlines = [(n, d, self.expand_tabs(l)) for (n, d, l)
-                        in self.current_chunk.oldlines]
-        newlines = [(n, d, self.expand_tabs(l)) for (n, d, l)
-                        in self.current_chunk.newlines]
+        oldlines = [(n, d, expand_tabs(l, tab_marker=self.tab_marker))
+                    for (n, d, l) in self.current_chunk.oldlines]
+        newlines = [(n, d, expand_tabs(l, tab_marker=self.tab_marker))
+                    for (n, d, l) in self.current_chunk.newlines]
         self.current_chunk.lines = list(
                 zip(oldlines, newlines))
         if not self.chunks:
@@ -207,40 +248,6 @@ class DiffFile:
         self.current_chunk.calcRange()
         self.chunks.append(self.current_chunk)
         self.current_chunk = None
-
-    def expand_tabs(self, l, tabstop=8, _offset=None):
-        if _offset is None:
-            _offset = {'start': 0, 'prevstart': 0}
-
-        def replace(match):
-            _offset['start'] += match.start(0) - _offset['prevstart']
-            _offset['prevstart'] = match.start(0)
-            cnt = tabstop - _offset['start'] % tabstop - 1
-            _offset['start'] += cnt
-            return "»" + " " * cnt
-
-        try:
-            if isinstance(l, str):
-                result = re.sub(r'\t', replace, l)
-                # Advance column past any characters after the last tab
-                # so the next segment (if any) starts at the right column.
-                _offset['start'] += len(l) - _offset['prevstart']
-                _offset['prevstart'] = 0
-                return result
-            elif isinstance(l, list):
-                # Share _offset across all elements so column tracking
-                # persists across markup segments (e.g. syntax-highlighted
-                # tuples).
-                return [self.expand_tabs(e, tabstop, _offset) for e in l]
-            else:
-                (a, b) = l
-                result = (a, re.sub(r'\t', replace, b))
-                _offset['start'] += len(b) - _offset['prevstart']
-                _offset['prevstart'] = 0
-                return result
-        except Exception:
-            self.log.exception("Error expanding tabs")
-            return l
 
     def addDiffLines(self, old, new):
         if (self.current_chunk and
@@ -461,7 +468,8 @@ class Repo:
             return {}
 
     def diff(self, old, new, context=10000, show_old_commit=False,
-             syntax_highlighting=True, max_highlight_size=None):
+             syntax_highlighting=True, max_highlight_size=None,
+             tab_marker='»'):
         """Create a diff from old to new.
 
         Note that the commit message is also diffed, and listed as /COMMIT_MSG.
@@ -481,7 +489,7 @@ class Repo:
                 newc, color='never', create_patch=True, unified=context))
         for diff_context in contexts:
             # Each iteration of this is a file
-            f = DiffFile()
+            f = DiffFile(tab_marker=tab_marker)
             f.oldname = diff_context.a_path
             f.newname = diff_context.b_path
             if diff_context.new_file:
@@ -600,8 +608,8 @@ class Repo:
         return files
 
     def getFile(self, old, new, path, syntax_highlighting=True,
-                 max_highlight_size=None):
-        f = DiffFile()
+                 max_highlight_size=None, tab_marker='»'):
+        f = DiffFile(tab_marker=tab_marker)
         f.oldname = path
         f.newname = path
         f.old_lineno = 1

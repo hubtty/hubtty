@@ -21,7 +21,7 @@ from unittest.mock import MagicMock, Mock
 import pytest
 import urwid
 
-from hubtty import gitrepo
+from hubtty import config, gitrepo
 from hubtty.view.diff import _comment_header, build_comment_widget
 from hubtty.view.side_diff import SideDiffComment, SideDiffView
 from hubtty.view.unified_diff import UnifiedDiffComment, UnifiedDiffView
@@ -156,6 +156,70 @@ def test_interleaved_replies_render_under_visible_parent(
     ]
     start = len(rows[0]) - len(rows[0].lstrip())
     assert [len(row) - len(row.lstrip()) - start for row in rows] == [0, 2, 2, 0, 0, 0, 0]
+
+
+@pytest.mark.parametrize('view_class, comment_class', [
+    (SideDiffView, SideDiffComment), (UnifiedDiffView, UnifiedDiffComment),
+])
+@pytest.mark.parametrize('marker', [None, '>', ''],
+                         ids=['default', 'custom', 'empty'])
+def test_diff_forwards_yaml_tab_marker(app, monkeypatch, tmp_path,
+                                      view_class, comment_class, marker):
+    config_path = tmp_path / 'hubtty.yaml'
+    yaml_text = f"servers:\n  - name: test\n    git-root: '{tmp_path}'\n"
+    if marker is not None:
+        yaml_text += f"tab-marker: '{marker}'\n"
+    config_path.write_text(yaml_text, encoding='utf-8')
+    monkeypatch.setattr(config.Config, 'getToken', lambda *_: 'test-token')
+    monkeypatch.setattr(config.BaseDirectory, 'save_data_path',
+                        lambda *_: str(tmp_path))
+    monkeypatch.setattr(config.BaseDirectory, 'get_runtime_dir',
+                        lambda **_: str(tmp_path))
+    app.config = config.Config(path=str(config_path))
+    app.header = urwid.Text('')
+    app.isOwnAccount.return_value = False
+
+    changed = gitrepo.DiffFile()
+    changed.oldname = changed.newname = 'changed.py'
+    commented = gitrepo.DiffFile()
+    commented.oldname = commented.newname = 'unchanged.py'
+    commented.old_lineno = commented.new_lineno = 1
+    commented.addContextLine('unchanged')
+    commented.finalize()
+    repo = Mock(spec=gitrepo.Repo)
+    repo.diff.return_value = [changed]
+    repo.getFile.return_value = commented
+    monkeypatch.setattr(gitrepo, 'get_repo', lambda *_: repo)
+
+    file = SimpleNamespace(key=1, path=commented.newname, old_path=None,
+                           draft_comments=[])
+    file.current_comments = [SimpleNamespace(
+        key=1, id=1, file=file, parent=False, line=1,
+        author=SimpleNamespace(name='Alice'), created=None,
+        draft=False, message='Comment outside the patch', in_reply_to=None,
+    )]
+    pr = SimpleNamespace(key=1, repository=SimpleNamespace(name='owner/repo'))
+    commit = SimpleNamespace(key=1, sha='abcdef1', parent='abcdef0',
+                             message='Change', pull_request=pr, files=[file])
+    pr.commits = [commit]
+    session = MagicMock()
+    app.db.getSession.return_value = session
+    session.__enter__.return_value.getCommit.return_value = commit
+
+    view = view_class(app, commit.key)
+
+    expected = '»' if marker is None else marker
+    repo.diff.assert_called_once_with(
+        commit.parent, commit.sha, show_old_commit=False,
+        syntax_highlighting=True, max_highlight_size=512 * 1024,
+        tab_marker=expected,
+    )
+    repo.getFile.assert_called_once_with(
+        commit.parent, commit.sha, file.path,
+        syntax_highlighting=True, max_highlight_size=512 * 1024,
+        tab_marker=expected,
+    )
+    assert any(isinstance(widget, comment_class) for widget in view.listbox.body)
 
 
 def test_reply_starting_with_fenced_code_keeps_header_and_border(app):

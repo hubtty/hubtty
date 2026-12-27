@@ -378,6 +378,12 @@ For example, to hide comments from a CI system:
   ``524288`` (512 KiB). For Markdown code blocks, the limit is applied to
   the character count of the code body before tabs are expanded.
 
+**tab-marker**
+  Marks the first column of each expanded tab in both diff layouts. The
+  remaining columns are filled with spaces. A nonempty marker must be
+  printable and occupy exactly one terminal column. The default is
+  ``tab-marker: '»'``. Set ``tab-marker: ''`` to expand tabs to spaces only.
+
 **close-pr-on-review**
   When a review is saved, close the pull request view and pop up to the
   previous screen, which will be the pull request list for the repo.
