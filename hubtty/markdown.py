@@ -12,6 +12,7 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
+from html.parser import HTMLParser
 import logging
 import re
 
@@ -20,7 +21,72 @@ import urwid
 from urwid.str_util import calc_width
 
 from hubtty import mywid
-from hubtty import syntax
+from hubtty.syntax import highlight_code
+
+
+def build_segment_widgets(segments, transform, *, prefix=''):
+    """Build segment widgets, keeping a leading prefix with prose if possible."""
+    widgets = []
+    if prefix and (not segments or segments[0][0] != 'text'):
+        widgets.append(urwid.Text(prefix))
+        prefix = ''
+    widgets.extend(_build_segment_widget(segment, transform, prefix if i == 0 else '')
+                   for i, segment in enumerate(segments))
+    return widgets
+
+
+def _text_widget(markup, *, link_attr_map=None):
+    if any(isinstance(item, mywid.Link) for _, item in Renderer._markup_spans(markup)):
+        return mywid.HyperText(markup, link_attr_map=link_attr_map)
+    return urwid.Text(markup)
+
+
+def _build_segment_widget(segment, transform, prefix):
+    """Build a widget from a structured segment and a commentlink transform."""
+    match segment:
+        case ('text', markup):
+            markup = transform(markup)
+            return _text_widget([prefix, markup] if prefix else markup)
+        case ('code_block', markup):
+            # The renderer has already applied commentlinks to eligible lines.
+            text = _text_widget(markup, link_attr_map={
+                'link': 'link-on-md-blockcode',
+                'focused-link': 'focused-link-on-md-blockcode',
+            })
+            return urwid.AttrMap(text, 'md-blockcode')
+        case ('details', summary, markup):
+            body = _text_widget(transform(markup))
+            return mywid.CollapsibleSection(summary, urwid.Padding(body, left=2))
+        case _:
+            raise ValueError(f'Unknown Markdown segment: {segment[0]}')
+
+
+class _DetailsTags(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.tags = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == 'details':
+            self.tags.append(('open', self.getpos()))
+
+    def handle_endtag(self, tag):
+        if tag == 'details':
+            self.tags.append(('close', self.getpos()))
+
+
+def _details_tags(raw):
+    """Return details tags and their source positions in document order."""
+    if not raw:
+        return []
+    parser = _DetailsTags()
+    try:
+        parser.feed(raw)
+        parser.close()
+    except ValueError:
+        # Ignore the entire HTML block, including any partial tag matches.
+        return []
+    return parser.tags
 
 
 class Renderer:
@@ -119,42 +185,43 @@ class Renderer:
         return text
 
     @staticmethod
-    def _ends_with_newline(item):
-        """Check if a markup item ends with a newline character."""
-        while True:
+    def _markup_spans(item, attr=None):
+        """Flatten nested markup without losing attributes or link objects."""
+        if isinstance(item, tuple):
+            yield from Renderer._markup_spans(item[1], item[0])
+        elif isinstance(item, list):
+            for child in item:
+                yield from Renderer._markup_spans(child, attr)
+        else:
+            yield attr, item
+
+    @staticmethod
+    def _span_lines(spans):
+        """Yield line spans and a separate newline span, if present."""
+        line = []
+        for attr, item in spans:
             if isinstance(item, str):
-                return item.endswith('\n')
-            elif isinstance(item, tuple):
-                item = item[-1]
-            elif isinstance(item, list):
-                if not item:
-                    return False
-                item = item[-1]
+                for i, part in enumerate(item.split('\n')):
+                    if i:
+                        yield line, (attr, '\n')
+                        line = []
+                    if part:
+                        line.append((attr, part))
             else:
-                return False
+                line.append((attr, item))
+        if line:
+            yield line, None
 
     def _insert_line_prefix(self, markup, prefix):
-        """Insert *prefix* at the start of each line in *markup*.
-
-        Walks the top-level items in the markup list and inserts
-        *prefix* at the beginning and after every item that ends
-        with a newline (when followed by more content).
-
-        This handles the ``| `` prefix for blockquotes so that
-        every visual line gets the prefix, not just the first.
-        Newlines from terminal line-wrapping are not handled
-        (that would require widget-level changes).
-        """
-        if not markup:
-            return []
-
-        result = [prefix]
-        for i, item in enumerate(markup):
-            result.append(item)
-            if (i < len(markup) - 1
-                    and self._ends_with_newline(item)):
-                result.append(prefix)
-
+        """Prefix each source line, including lines inside styled markup."""
+        result = []
+        for line, newline in self._span_lines(self._markup_spans(markup)):
+            result.append(prefix)
+            result.extend(item if attr is None else (attr, item)
+                          for attr, item in line)
+            if newline is not None:
+                attr, item = newline
+                result.append(item if attr is None else newline)
         return result
 
     def _group_details(self, nodes):
@@ -172,47 +239,30 @@ class Renderer:
         details_stack = []  # list of (summary, node_list)
 
         for node in nodes:
-            if node['type'] == 'block_html':
-                raw = node.get('raw', '').strip()
-                raw_lower = raw.lower()
-                if raw_lower.startswith('<details'):
-                    # Flush accumulated nodes.
-                    if details_stack:
-                        details_stack[-1][1].extend(current_nodes)
-                    elif current_nodes:
+            raw = node.get('raw', '') if node['type'] == 'block_html' else ''
+            tags = _details_tags(raw)
+            if not tags:
+                (details_stack[-1][1] if details_stack else current_nodes).append(node)
+                continue
+
+            # Limit summary extraction to the HTML before the next details tag.
+            line_starts = [0, *(match.end() for match in re.finditer('\n', raw))]
+            offsets = [line_starts[line - 1] + col for _, (line, col) in tags]
+            offsets.append(len(raw))
+            for i, (tag, _) in enumerate(tags):
+                if tag == 'open':
+                    if current_nodes:
                         segments.append(('text', current_nodes))
-                    current_nodes = []
-                    summary = self._extract_summary(raw)
-                    details_stack.append((summary, []))
-                    continue
-                elif raw_lower.startswith('</details'):
-                    if details_stack:
-                        details_stack[-1][1].extend(current_nodes)
                         current_nodes = []
-                        summary, detail_nodes = details_stack.pop()
-                        if details_stack:
-                            # Nested — fold into parent as plain
-                            # content (no nested collapsibles).
-                            details_stack[-1][1].extend(
-                                detail_nodes)
-                        else:
-                            segments.append(
-                                ('details', summary,
-                                 detail_nodes))
-                    continue
-                # Other block HTML — fall through.
-
-            # Regular AST node.
-            if details_stack:
-                details_stack[-1][1].append(node)
-            else:
-                current_nodes.append(node)
-
-        # Flush remaining accumulated nodes.
-        if current_nodes:
-            if details_stack:
-                details_stack[-1][1].extend(current_nodes)
-                current_nodes = []
+                    summary = self._extract_summary(raw[offsets[i]:offsets[i + 1]])
+                    details_stack.append((summary, []))
+                elif details_stack:
+                    summary, detail_nodes = details_stack.pop()
+                    if details_stack:
+                        # Fold nested details into the parent as plain content.
+                        details_stack[-1][1].extend(detail_nodes)
+                    else:
+                        segments.append(('details', summary, detail_nodes))
 
         # Handle any unclosed <details> blocks.
         while details_stack:
@@ -224,57 +274,41 @@ class Renderer:
 
         return segments
 
-    def toUrwidMarkup(self, ast):
+    def toUrwidMarkup(self, ast, code_line_transform=None):
+        def render_nodes(nodes):
+            return self.toUrwidMarkup(nodes, code_line_transform)
+
         text = []
         for element in ast:
             match element['type']:
                 case 'text':
                     text.append(element.get('raw', ''))
                 case 'strong':
-                    text.append(('md-strong', self.toUrwidMarkup(element['children'])))
+                    text.append(('md-strong', render_nodes(element['children'])))
                 case 'emphasis':
-                    text.append(('md-emphasis', self.toUrwidMarkup(element['children'])))
+                    text.append(('md-emphasis', render_nodes(element['children'])))
                 case 'strikethrough':
-                    text.append(('md-strikethrough', self.toUrwidMarkup(element['children'])))
+                    text.append(('md-strikethrough', render_nodes(element['children'])))
                 case 'heading':
                     level = element.get('attrs', {}).get('level', 1)
-                    text.append(('md-heading', ["#" * level, " ", self.toUrwidMarkup(element['children']), "\n"]))
+                    text.append(('md-heading', ["#" * level, " ", render_nodes(element['children']), "\n"]))
                 case 'paragraph':
                     # Add newline before paragraphs if needed
                     if self.needsNewLine(text):
                         text.append("\n")
-                    text.extend(self.toUrwidMarkup(element['children']))
+                    text.extend(render_nodes(element['children']))
                     text.append("\n")
                 case 'newline' | 'blank_line' | 'softbreak' | 'linebreak':
                     text.append("\n")
                 case 'thematic_break':
                     text.append(('md-thematicbreak', "\n———————————————\n\n"))
                 case 'block_quote':
-                    inner = self.toUrwidMarkup(
-                        element['children'])
+                    inner = render_nodes(element['children'])
                     prefixed = self._insert_line_prefix(
                         inner, '│ ')
                     text.append(('md-blockquote', prefixed))
                 case 'block_code':
-                    info = element.get('attrs', {}).get('info', '')
-                    if info is None:
-                        info = ""
-                    raw_code = element.get('raw', '')
-                    language = info.split()[0] if info.split() else ''
-                    highlighted = {}
-                    if language and self.app.config.syntax_highlighting:
-                        highlighted = syntax.highlight_code(
-                            raw_code, language,
-                            max_file_size=self.app.config.max_highlight_size)
-                    if highlighted:
-                        text.append(('md-blockcode', "```%s\n" % info))
-                        lines = raw_code.splitlines()
-                        for i, line in enumerate(lines, start=1):
-                            text.append(highlighted.get(i, line))
-                            text.append("\n")
-                        text.append(('md-blockcode', "```\n"))
-                    else:
-                        text.append(('md-blockcode', ["```%s\n" % info, raw_code, "```\n"]))
+                    text.extend(self._render_code_block_markup(element, code_line_transform))
                 case 'table':
                     if self.needsNewLine(text):
                         text.append("\n")
@@ -282,7 +316,7 @@ class Renderer:
                 case 'table_head' | 'table_body' | 'table_row' | 'table_cell':
                     # Handled by _render_table; fallback if reached directly.
                     if 'children' in element:
-                        text.extend(self.toUrwidMarkup(element['children']))
+                        text.extend(render_nodes(element['children']))
                 case 'inline_html':
                     raw = element.get('raw', '')
                     if raw.lower().startswith(('<br', '<br/')):
@@ -303,7 +337,7 @@ class Renderer:
                             indent = "  " * depth
                             text.append(('md-list-bullet',
                                          indent + "%s. " % idx))
-                            text.extend(self.toUrwidMarkup([li]))
+                            text.extend(render_nodes([li]))
                             idx += 1
                     else:
                         bullet = '\u25e6 ' if depth else '\u2022 '
@@ -311,18 +345,17 @@ class Renderer:
                             indent = "  " * depth
                             text.append(('md-list-bullet',
                                          indent + bullet))
-                            text.extend(self.toUrwidMarkup([li]))
+                            text.extend(render_nodes([li]))
                 case 'task_list_item':
                     checked = element.get('attrs', {}).get(
                         'checked', False)
                     marker = '\u2611 ' if checked else '\u2610 '
                     text.append(('md-checkbox', marker))
-                    text.extend(self.toUrwidMarkup(
-                        element['children']))
+                    text.extend(render_nodes(element['children']))
                 case 'list_item':
-                    text.extend(self.toUrwidMarkup(element['children']))
+                    text.extend(render_nodes(element['children']))
                 case 'block_text':
-                    text.extend(self.toUrwidMarkup(element['children']))
+                    text.extend(render_nodes(element['children']))
                     text.append("\n")
                 case 'link':
                     url = element.get('attrs', {}).get('url', '')
@@ -339,7 +372,7 @@ class Renderer:
                 case _:
                     self.log.warning("unknown element type: %s", element['type'])
                     if 'children' in element:
-                        text.extend(self.toUrwidMarkup(element['children']))
+                        text.extend(render_nodes(element['children']))
         return text
 
     def needsNewLine(self, text):
@@ -390,12 +423,12 @@ class Renderer:
         return True
         
 
-    def render(self, text):
-        """Render markdown *text* into a flat urwid markup list."""
+    def render(self, text, *, code_line_transform=None):
+        """Render flat urwid markup, with the same code hook as render_structured."""
         if not text:
             return []
         ast = self._parser(text)
-        return self.toUrwidMarkup(ast)
+        return self.toUrwidMarkup(ast, code_line_transform)
 
     def _expand_blockquote_details(self, ast):
         """Lift ``<details>`` blocks out of block-quotes.
@@ -440,12 +473,128 @@ class Renderer:
 
         return result
 
-    def render_structured(self, text):
+    def _render_code_spans(self, spans, transform):
+        """Apply commentlinks to unstyled lines before adding code styles."""
+        def styled(span):
+            attr, text = span
+            return (f'{attr}-on-md-blockcode', text) if attr else text
+
+        if transform is None:
+            yield from map(styled, spans)
+            return
+
+        for line, newline in self._span_lines(spans):
+            if line and all(attr is None for attr, _ in line):
+                plain = ''.join(text for _, text in line)
+                for item in transform([plain]):
+                    # Uncolored replacements inherit the code background.
+                    yield item[1] if isinstance(item, tuple) and item[0] is None else item
+            else:
+                yield from map(styled, line)
+            if newline is not None:
+                yield styled(newline)
+
+    def _expand_code_tabs(self, chunks, tab_size):
+        """Expand display tabs without resetting tab stops at markup boundaries."""
+        column = 0
+        for chunk in chunks:
+            for attr, item in self._markup_spans(chunk):
+                is_link = isinstance(item, mywid.Link)
+                text = item.text if is_link else item
+                if '\t' in text:
+                    prefix = ' ' * (column % tab_size)
+                    text = (prefix + text).expandtabs(tab_size)[len(prefix):]
+                    if is_link:
+                        display_link = mywid.Link(text, item.getAttr(False), item.getAttr(True))
+                        urwid.connect_signal(display_link, 'selected',
+                                             lambda _, source=item: source.select())
+                        item = display_link
+                    else:
+                        item = text
+                line_break = max(text.rfind('\n'), text.rfind('\r'))
+                if line_break == -1:
+                    column += len(text)
+                else:
+                    column = len(text) - line_break - 1
+                yield item if attr is None else (attr, item)
+
+    def _render_code_block_markup(self, node, code_line_transform, *, standalone=False):
+        """Render a fence, optionally transforming unstyled highlighted lines."""
+        info = node.get('attrs', {}).get('info', '') or ''
+        raw_code = node.get('raw', '')
+        tab_size = 4
+        info_parts = info.split(maxsplit=1)
+        language = info_parts[0] if info_parts else ''
+        spans = []
+        if language and self.app.config.syntax_highlighting:
+            spans = highlight_code(
+                language, raw_code,
+                max_file_size=self.app.config.max_highlight_size)
+        if spans:
+            body = self._expand_code_tabs(
+                self._render_code_spans(spans, code_line_transform), tab_size)
+        else:
+            body = [raw_code.expandtabs(tab_size)]
+        fence_attr = 'syn-comment-on-md-blockcode'
+        # A standalone widget needs no newline after its last row.
+        closing = '```' if standalone else '```\n'
+        return [('md-blockcode', [(fence_attr, f'```{info}\n'), *body,
+                                  (fence_attr, closing)])]
+
+    @staticmethod
+    def _trim_segment_newline(markup):
+        """Remove the newline supplied by the next widget boundary."""
+        if isinstance(markup, str):
+            return markup.removesuffix('\n')
+        if isinstance(markup, tuple):
+            return (markup[0], Renderer._trim_segment_newline(markup[1]))
+        if isinstance(markup, list) and markup:
+            return [*markup[:-1], Renderer._trim_segment_newline(markup[-1])]
+        return markup
+
+    def _render_node_segments(self, nodes, code_line_transform, *, track_details=False):
+        """Yield text runs and standalone code blocks in source order."""
+        current = []
+        details_depth = 0
+        for node in nodes:
+            if track_details and node['type'] == 'block_html':
+                for tag, _ in _details_tags(node.get('raw', '')):
+                    if tag == 'open':
+                        details_depth += 1
+                    elif details_depth:
+                        details_depth -= 1
+
+            if details_depth or node['type'] != 'block_code':
+                current.append(node)
+                continue
+
+            markup = self.toUrwidMarkup(current, code_line_transform)
+            if markup:
+                yield ('text', self._trim_segment_newline(markup))
+            current = []
+            yield ('code_block', self._render_code_block_markup(
+                node, code_line_transform, standalone=True))
+
+        markup = self.toUrwidMarkup(current, code_line_transform)
+        if markup:
+            yield ('text', markup)
+
+    def render_structured(self, text, *, code_line_transform=None,
+                          collapse_details=True):
         """Render markdown into structured segments.
+
+        If provided, *code_line_transform* takes and returns a markup list
+        for each unstyled body line in a highlighted code block. The list
+        initially contains the line text without its newline and with tabs
+        intact. Tabs are expanded for display after the transform.
+        With *collapse_details* disabled, details bodies are included in
+        the surrounding text, with their code blocks kept inline.
 
         Returns a list of segment tuples:
 
         * ``('text', urwid_markup_list)`` — plain content
+        * ``('code_block', urwid_markup_list)`` — fenced code
+          block (use ``build_segment_widgets`` for a full-width background)
         * ``('details', summary_str, urwid_markup_list)`` —
           collapsible ``<details>`` section
         """
@@ -453,21 +602,17 @@ class Renderer:
             return [('text', [])]
 
         ast = self._parser(text)
-        ast = self._expand_blockquote_details(ast)
-        grouped = self._group_details(ast)
+        if not collapse_details:
+            segments = list(self._render_node_segments(
+                ast, code_line_transform, track_details=True))
+            return segments or [('text', [])]
 
         segments = []
-        for seg in grouped:
+        for seg in self._group_details(self._expand_blockquote_details(ast)):
             if seg[0] == 'text':
-                markup = self.toUrwidMarkup(seg[1])
-                if markup:
-                    segments.append(('text', markup))
-            else:  # 'details'
-                _, summary, detail_nodes = seg
-                body_markup = self.toUrwidMarkup(detail_nodes)
-                segments.append(('details', summary, body_markup))
-
-        if not segments:
-            segments = [('text', [])]
-
-        return segments
+                segments.extend(self._render_node_segments(seg[1], code_line_transform))
+            else:
+                _, summary, nodes = seg
+                markup = self.toUrwidMarkup(nodes, code_line_transform)
+                segments.append(('details', summary, markup))
+        return segments or [('text', [])]

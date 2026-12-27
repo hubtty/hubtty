@@ -15,6 +15,7 @@
 import datetime
 import logging
 import os
+from functools import partial
 
 import urwid
 
@@ -25,18 +26,6 @@ from hubtty import mywid
 from hubtty import sync
 from hubtty.generated import GeneratedFileFilter
 from hubtty.view import mouse_scroll_decorator
-
-
-def _is_whitespace_only(markup):
-    """Return True if urwid text *markup* contains only whitespace."""
-    if isinstance(markup, str):
-        return not markup.strip()
-    if isinstance(markup, list):
-        return all(_is_whitespace_only(item) for item in markup)
-    if isinstance(markup, tuple):
-        return _is_whitespace_only(markup[1])
-    # Link or other non-text object — not whitespace.
-    return False
 
 
 def apply_commentlinks(app, markup, context):
@@ -65,52 +54,23 @@ def build_comment_widget(app, comment, md=None, repository_name=None):
         md = markdown.Renderer(app)
     context = ({'repository': repository_name}
                if repository_name else None)
-    segments = md.render_structured(body)
-    has_details = any(s[0] == 'details' for s in segments)
-
-    if not has_details:
-        # Single HyperText with author prefix.
-        # render_structured() always returns at least [('text', [])],
-        # so segments[0] is safe to access here.
-        markup = segments[0][1] if segments else []
-        combined = [('comment-name', author),
-                    ('comment', ': ')] + list(markup)
-        combined = apply_commentlinks(app, combined, context)
-        return urwid.AttrMap(mywid.HyperText(combined), 'comment')
-
-    # Multiple segments — build a Pile of widgets.
-    widgets = []
-    first = segments[0]
-    if first[0] == 'text':
-        markup = list(first[1])
-        combined = [('comment-name', author),
-                    ('comment', ': ')] + markup
-        combined = apply_commentlinks(app, combined, context)
-        widgets.append(urwid.AttrMap(mywid.HyperText(combined), 'comment'))
-        remaining = segments[1:]
+    transform = partial(apply_commentlinks, app, context=context)
+    segments = md.render_structured(body, code_line_transform=transform)
+    header_markup = [('comment-name', author)]
+    if segments[0][0] == 'text':
+        header_markup.append(('comment', ': '))
+        header_markup.extend(segments[0][1])
+        header_markup = transform(header_markup)
+        segments = segments[1:]
     else:
-        widgets.append(urwid.AttrMap(
-            mywid.HyperText([('comment-name', author), ('comment', ':')]),
-            'comment'))
-        remaining = segments
+        header_markup.append(('comment', ':'))
 
-    for seg in remaining:
-        if seg[0] == 'text':
-            if _is_whitespace_only(seg[1]):
-                continue
-            seg_markup = apply_commentlinks(
-                app, list(seg[1]), context)
-            widgets.append(
-                urwid.AttrMap(mywid.HyperText(seg_markup), 'comment'))
-        else:  # 'details'
-            _, summary, body_markup = seg
-            body_markup = apply_commentlinks(
-                app, list(body_markup), context)
-            body_widget = mywid.HyperText(body_markup)
-            body_padded = urwid.Padding(body_widget, left=2)
-            widgets.append(mywid.CollapsibleSection(summary, body_padded))
-
-    return urwid.AttrMap(urwid.Pile(widgets), 'comment')
+    content = mywid.HyperText(header_markup)
+    if segments:
+        widgets = [content]
+        widgets.extend(markdown.build_segment_widgets(segments, transform))
+        content = urwid.Pile(widgets)
+    return urwid.AttrMap(content, 'comment')
 
 
 class LineContext:
@@ -203,11 +163,12 @@ class DiffCommitEntry(urwid.WidgetWrap):
         body_text = message.split('\n', 1)[1].rstrip() if '\n' in message else ''
         if body_text:
             md = markdown.Renderer(app)
-            rendered = md.render(body_text)
             context = {'repository': repository_name} if repository_name else None
-            for commentlink in app.config.commentlinks:
-                rendered = commentlink.run(app, rendered, context)
-            body_content = mywid.HyperText(rendered)
+            transform = partial(apply_commentlinks, app, context=context)
+            segments = md.render_structured(
+                body_text, code_line_transform=transform, collapse_details=False)
+            widgets = markdown.build_segment_widgets(segments, transform)
+            body_content = widgets[0] if len(widgets) == 1 else urwid.Pile(widgets)
         else:
             body_content = urwid.Text(('md-emphasis', 'Empty commit message'))
         self.body = urwid.Padding(body_content, left=10)

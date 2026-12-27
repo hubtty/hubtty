@@ -127,7 +127,8 @@ high-color terminals.
 For a reference of possible color names, see the `Urwid Manual
 <http://urwid.org/manual/displayattributes.html#foreground-and-background-settings>`_
 
-To see the list of possible palette entries, run `hubtty --print-palette`.
+To list the default palette entries, including generated styles, run
+``hubtty --print-palette``.
 
 The following example alters two colors in the default palette, one
 color in the light palette, and one color in a custom palette.
@@ -150,6 +151,11 @@ them the same way as any other palette entry.  On changed lines
 automatically; the combined attrs follow the naming pattern
 ``syn-*-on-{added,removed}-line`` (e.g. ``syn-keyword-on-added-line``).
 These can also be overridden.
+
+Markdown code blocks combine syntax foregrounds with the ``md-blockcode``
+background. Full-width blocks do the same for commentlinks. Customize
+``syn-*-on-md-blockcode``, ``link-on-md-blockcode``, or
+``focused-link-on-md-blockcode`` to override the derived styles.
 
 The syntax highlighting palette entries are: ``syn-keyword``,
 ``syn-string``, ``syn-comment``, ``syn-name-function``, ``syn-type``,
@@ -210,7 +216,10 @@ Commentlinks
 Commentlinks are regular expressions that are applied to commit and
 review messages.  They can be replaced with internal or external
 links, or have colors applied.
-Replacement are applied in order.
+Replacements are applied in order. In a syntax-highlighted Markdown code
+block, commentlinks can match a line only if it has no syntax-colored
+text. Fence delimiters and blocks that are not highlighted are not
+processed for commentlinks.
 
 **commentlinks**
   This is a list of commentlink patterns.  Each commentlink pattern is
@@ -353,13 +362,21 @@ For example, to hide comments from a CI system:
   or `side-by-side` (the default) are supported.
 
 **syntax-highlighting**
-  Syntax highlighting is enabled by default in diff views.  Set this
-  to `false` to disable it.
+  Syntax highlighting is enabled by default in diff views and in Markdown
+  code fences that name a supported language. Set this to ``false`` to
+  disable it.
+
+  Top-level code blocks in pull request descriptions fill the width of
+  the description panel. In pull request messages, commit messages, and
+  non-draft inline diff comments, they fill the width of the message body.
+  Code blocks in details sections, lists, and blockquotes use inline
+  backgrounds instead.
 
 **max-highlight-size**
   Maximum file size (in bytes) for syntax highlighting.  Files larger
   than this threshold are shown without highlighting.  The default is
-  ``524288`` (512 KiB).
+  ``524288`` (512 KiB). For Markdown code blocks, the limit is applied to
+  the character count of the code body before tabs are expanded.
 
 **close-pr-on-review**
   When a review is saved, close the pull request view and pop up to the

@@ -468,7 +468,9 @@ class HyperText(urwid.Text):
         """
         return frozenset((urwid.FLOW,))
 
-    def __init__(self, markup, align=urwid.LEFT, wrap=urwid.SPACE, layout=None):
+    def __init__(self, markup, align=urwid.LEFT, wrap=urwid.SPACE, layout=None,
+                 *, link_attr_map=None):
+        self._link_attr_map = link_attr_map or {}
         self._mouse_press_item = None
         self.selectable_items = []
         self.focused_index = None
@@ -593,7 +595,7 @@ class HyperText(urwid.Text):
             focused = len(self.selectable_items)-1 == self.focused_index
             link_attr = markup.getAttr(focused)
             if link_attr:
-                return (link_attr, markup.text)
+                return (self._link_attr_map.get(link_attr, link_attr), markup.text)
             else:
                 return markup.text
         data['pos'] += len(markup)
