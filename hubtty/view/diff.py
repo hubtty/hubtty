@@ -34,12 +34,53 @@ def apply_commentlinks(app, markup, context):
     return markup
 
 
+def _comment_header(app, comment, *, inline=True):
+    """Return the author + date header markup for a comment dict."""
+    author = comment['author']
+    created = comment.get('created')
+    if comment.get('is_own'):
+        name_style = 'pr-message-own-name'
+        date_style = 'pr-message-own-header'
+    else:
+        name_style = 'pr-message-name'
+        date_style = 'pr-message-header'
+    header = [(name_style, author)]
+    if created is not None:
+        date_str = app.time(created).strftime('%Y-%m-%d %H:%M')
+        header.append((date_style, f' ({date_str})'))
+    header.append(('comment', ': ' if inline else ':'))
+    return header
+
+
+def _wrap_with_border(content_widget, is_reply=False):
+    """Wrap a comment content widget with a full-height left border.
+
+    Uses ``urwid.SolidFill`` so the border spans every row of the
+    comment, including wrapped lines. Reply comments get extra left
+    padding to visually indent them under their parent.
+    """
+    border = urwid.AttrMap(urwid.SolidFill(' '), 'comment-border')
+    cols = [(1, border)]
+    box_cols = [0]
+    if is_reply:
+        # Extra indent before the border for threaded replies.
+        indent = urwid.AttrMap(urwid.SolidFill(' '), 'comment')
+        cols = [(2, indent), (1, border)]
+        box_cols = [0, 1]
+    cols.append(urwid.Padding(content_widget, left=1))
+    return urwid.Columns(cols, box_columns=box_cols)
+
+
 def build_comment_widget(app, comment, md=None, repository_name=None):
     """Build a urwid widget for a diff inline comment.
 
     *comment* is either a plain string (draft) or a dict with
-    ``'author'`` and ``'body'`` keys (non-draft).  Returns a widget
-    suitable for embedding in a ``Columns`` row.
+    ``'author'``, ``'body'``, and optionally ``'created'``,
+    ``'in_reply_to'``, and ``'id'`` keys (non-draft).  Returns a
+    widget suitable for embedding in a ``Columns`` row.
+
+    A full-height coloured border is drawn on the left edge of the
+    comment.  Reply comments (``in_reply_to`` is set) are indented.
 
     An optional *md* ``markdown.Renderer`` instance can be passed to
     avoid creating a new parser for every call.  *repository_name* is
@@ -48,29 +89,26 @@ def build_comment_widget(app, comment, md=None, repository_name=None):
     if isinstance(comment, str):
         return urwid.AttrMap(urwid.Text(comment), 'comment')
 
-    author = comment['author']
     body = comment['body']
+    is_reply = comment.get('in_reply_to') is not None
     if md is None:
         md = markdown.Renderer(app)
     context = ({'repository': repository_name}
                if repository_name else None)
     transform = partial(apply_commentlinks, app, context=context)
     segments = md.render_structured(body, code_line_transform=transform)
-    header_markup = [('comment-name', author)]
-    if segments[0][0] == 'text':
-        header_markup.append(('comment', ': '))
-        header_markup.extend(segments[0][1])
-        header_markup = transform(header_markup)
+    starts_with_text = segments[0][0] == 'text'
+    header = _comment_header(app, comment, inline=starts_with_text)
+    if starts_with_text:
+        header = transform(header + list(segments[0][1]))
         segments = segments[1:]
-    else:
-        header_markup.append(('comment', ':'))
 
-    content = mywid.HyperText(header_markup)
+    content = mywid.HyperText(header)
     if segments:
         widgets = [content]
         widgets.extend(markdown.build_segment_widgets(segments, transform))
         content = urwid.Pile(widgets)
-    return urwid.AttrMap(content, 'comment')
+    return _wrap_with_border(urwid.AttrMap(content, 'comment'), is_reply)
 
 
 class LineContext:
@@ -396,6 +434,10 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
                     message = {
                         'author': comment.author.name or comment.author.username,
                         'body': comment.message,
+                        'created': comment.created,
+                        'in_reply_to': comment.in_reply_to,
+                        'id': comment.id,
+                        'is_own': self.app.isOwnAccount(comment.author),
                     }
                 comment_list.append((comment.key, message))
                 comment_lists[key] = comment_list
@@ -416,6 +458,10 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
                     message = {
                         'author': comment.author.name or comment.author.username,
                         'body': comment.message,
+                        'created': comment.created,
+                        'in_reply_to': comment.in_reply_to,
+                        'id': comment.id,
+                        'is_own': self.app.isOwnAccount(comment.author),
                     }
                 comment_list.append((comment.key, message))
                 comment_lists[key] = comment_list
