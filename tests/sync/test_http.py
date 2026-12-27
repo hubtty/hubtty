@@ -697,11 +697,64 @@ class TestHTTPGraphQL:
         response = Mock()
         response.status_code = 200
         response.headers = {'X-RateLimit-Remaining': '100'}
-        response.text = json.dumps({'errors': [{'message': 'not found'}]})
+        errors = [{'type': 'NOT_FOUND', 'path': ['viewer'],
+                   'locations': [{'line': 1, 'column': 9}],
+                   'message': 'not found'}]
+        data = {'viewer': None}
+        response.text = json.dumps({'errors': errors, 'data': data})
 
         with patch.object(http_client.session, 'post', return_value=response):
-            with pytest.raises(Exception, match='not found'):
+            with pytest.raises(GraphQLError, match='not found') as exc:
                 http_client.graphql('query { viewer { login } }')
+
+        assert str(exc.value) == f'GraphQL error: {errors}'
+        assert exc.value.errors == errors
+        assert exc.value.data == data
+
+    @pytest.mark.parametrize('data', [[], ['unexpected'], '', False, 0])
+    def test_invalid_data_does_not_expose_structured_errors(self, http_client, data):
+        errors = [{'type': 'NOT_FOUND', 'path': ['viewer'], 'message': 'not found'}]
+        response = Mock(status_code=200, headers={},
+                        text=json.dumps({'data': data, 'errors': errors}))
+
+        with patch.object(http_client.session, 'post', return_value=response):
+            with pytest.raises(GraphQLError, match='data field') as exc:
+                http_client.graphql('query { viewer { login } }')
+
+        assert exc.value.errors == []
+        assert exc.value.data is None
+
+    @pytest.mark.parametrize('body, message', [
+        ('not JSON', 'non-JSON response'),
+        ('[]', 'response is not an object'),
+        ('{"errors": {}}', 'errors field is not an array'),
+        ('{"errors": null, "data": {"viewer": {}}}', 'errors field is not an array'),
+    ])
+    def test_malformed_envelope_raises(self, http_client, body, message):
+        response = Mock(status_code=200, headers={}, text=body)
+        with patch.object(http_client.session, 'post', return_value=response):
+            with pytest.raises(GraphQLError, match=message):
+                http_client.graphql('query { viewer { login } }')
+
+    @pytest.mark.parametrize('body', [
+        {'data': {'viewer': {}}, 'errors': [{'type': 'RATE_LIMIT'}]},
+        {'errors': [{'type': 'RATE_LIMIT', 'path': ['viewer']}]},
+        {'errors': [{'type': 'RATE_LIMIT'}, {'type': 'INTERNAL'}]},
+    ])
+    def test_ambiguous_throttle_is_not_retryable(self, http_client, body):
+        response = Mock(status_code=200, headers={}, text=json.dumps(body))
+        with patch.object(http_client.session, 'post', return_value=response) as post:
+            with pytest.raises(GraphQLError) as exc:
+                http_client.graphql('query { viewer { login } }')
+
+        assert exc.value.errors == body['errors']
+        post.assert_called_once()
+
+    def test_error_without_response_entries(self):
+        error = GraphQLError('GraphQL request failed')
+        assert str(error) == 'GraphQL request failed'
+        assert error.errors == []
+        assert error.data is None
 
     def test_uses_custom_response_callback(self, http_client):
         """A custom response_callback is used instead of checkResponse."""
@@ -718,78 +771,70 @@ class TestHTTPGraphQL:
         callback.assert_called_once_with(response)
         assert result == {'viewer': {'login': 'x'}}
 
-    def test_retries_on_rate_limit(self, http_client):
-        """A proactive rate-limit response triggers a wait and retry."""
-        import time
+    @pytest.mark.parametrize('timing_headers, elapsed, expected_wait', [
+        ({'X-RateLimit-Reset': '110'}, 4, 6),
+        ({'X-RateLimit-Reset': '110'}, 12, None),
+        ({'Retry-After': '20', 'X-RateLimit-Reset': '110'}, 4, 16),
+        ({'X-RateLimit-Reset': 'invalid'}, 4, 56),
+        ({}, 4, 56),
+    ])
+    def test_defers_quota_wait_until_next_request(self, http_client, timing_headers,
+                                                  elapsed, expected_wait):
+        query = 'query { viewer { login } }'
+        response = Mock(status_code=200, headers={'X-RateLimit-Remaining': '0',
+                                                  **timing_headers},
+                        text=json.dumps({'data': {'viewer': {'login': 'first'}}}))
+        next_response = Mock(status_code=200, headers={},
+                             text=json.dumps({'data': {'viewer': {'login': 'next'}}}))
+        calls = Mock()
+        calls.post.side_effect = [response, next_response]
 
-        reset_time = int(time.time()) + 1
-        r1 = Mock()
-        r1.status_code = 200
-        r1.headers = {'X-RateLimit-Remaining': '0',
-                      'X-RateLimit-Reset': str(reset_time)}
-        r1.text = json.dumps({'data': {}})
+        with patch.object(http_client.session, 'post', calls.post), \
+                patch('hubtty.sync.http.time.sleep', calls.sleep), \
+                patch('hubtty.sync.http.time.time', return_value=100), \
+                patch('hubtty.sync.http.time.monotonic', return_value=10) as clock:
+            assert http_client.graphql(query) == {'viewer': {'login': 'first'}}
+            calls.post.assert_called_once()
+            calls.sleep.assert_not_called()
 
-        r2 = Mock()
-        r2.status_code = 200
-        r2.headers = {'X-RateLimit-Remaining': '100'}
-        r2.text = json.dumps({'data': {'viewer': {'login': 'x'}}})
+            clock.return_value += elapsed
+            assert http_client.graphql(query) == {'viewer': {'login': 'next'}}
 
-        with patch.object(http_client.session, 'post', side_effect=[r1, r2]):
-            with patch('hubtty.sync.http.time.sleep') as mock_sleep:
-                result = http_client.graphql('query { viewer { login } }')
+        expected_order = ['post', 'sleep', 'post'] if expected_wait is not None else ['post', 'post']
+        assert [call[0] for call in calls.mock_calls] == expected_order
+        if expected_wait is not None:
+            calls.sleep.assert_called_once_with(expected_wait)
 
-        assert mock_sleep.called
-        assert result == {'viewer': {'login': 'x'}}
+    @pytest.mark.parametrize('status, headers, retry_after, reset_time', [
+        (429, {'Retry-After': '5'}, 5, None),
+        (403, {'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '110'}, None, 110),
+        (403, {'X-RateLimit-Remaining': '100', 'Retry-After': '300'}, 300, None),
+    ])
+    def test_http_throttle_raises_without_waiting(self, http_client, status,
+                                                  headers, retry_after, reset_time):
+        response = Mock(status_code=status, headers=headers,
+                        url=http_client.graphql_url())
 
-    def test_retries_on_rate_limit_multiple_attempts(self, http_client):
-        """GraphQL retries up to 3 times on consecutive rate limits."""
-        import time
+        with patch.object(http_client.session, 'post', return_value=response) as post, \
+                patch('hubtty.sync.http.time.sleep') as sleep:
+            with pytest.raises(RateLimitError) as exc:
+                http_client.graphql('query { viewer { login } }')
 
-        reset_time = int(time.time()) + 1
+        assert exc.value.retry_after == retry_after
+        assert exc.value.reset_time == reset_time
+        assert exc.value.is_graphql
+        post.assert_called_once()
+        sleep.assert_not_called()
 
-        def make_rate_limited():
-            r = Mock()
-            r.status_code = 200
-            r.headers = {'X-RateLimit-Remaining': '0',
-                         'X-RateLimit-Reset': str(reset_time)}
-            r.text = json.dumps({'data': {}})
-            return r
+    def test_permission_denial_is_not_a_throttle(self, http_client):
+        response = Mock(status_code=403, headers={'X-RateLimit-Remaining': '100'},
+                        text='Permission denied')
 
-        r1 = make_rate_limited()
-        r2 = make_rate_limited()
-        r3 = Mock()
-        r3.status_code = 200
-        r3.headers = {'X-RateLimit-Remaining': '100'}
-        r3.text = json.dumps({'data': {'viewer': {'login': 'ok'}}})
+        with patch.object(http_client.session, 'post', return_value=response) as post:
+            with pytest.raises(Exception, match='Received 403 status code: Permission denied'):
+                http_client.graphql('query { viewer { login } }')
 
-        with patch.object(http_client.session, 'post', side_effect=[r1, r2, r3]):
-            with patch('hubtty.sync.http.time.sleep') as mock_sleep:
-                result = http_client.graphql('query { viewer { login } }')
-
-        assert mock_sleep.call_count == 2
-        assert result == {'viewer': {'login': 'ok'}}
-
-    def test_rate_limit_max_retries_falls_through(self, http_client):
-        """GraphQL falls through to response_callback after max retries."""
-        import time
-
-        reset_time = int(time.time()) + 1
-
-        def make_rate_limited():
-            r = Mock()
-            r.status_code = 403
-            r.headers = {'X-RateLimit-Remaining': '0',
-                         'X-RateLimit-Reset': str(reset_time)}
-            r.text = '{"message": "API rate limit exceeded"}'
-            r.url = 'https://api.github.com/graphql'
-            return r
-
-        responses = [make_rate_limited() for _ in range(3)]
-
-        with patch.object(http_client.session, 'post', side_effect=responses):
-            with patch('hubtty.sync.http.time.sleep'):
-                with pytest.raises(RateLimitError):
-                    http_client.graphql('query { viewer { login } }')
+        post.assert_called_once()
 
     def test_non_200_with_custom_callback_raises_graphql_error(self, http_client):
         """A non-200 response not caught by a custom callback raises GraphQLError."""

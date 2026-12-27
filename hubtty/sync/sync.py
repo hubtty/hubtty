@@ -48,6 +48,9 @@ if TYPE_CHECKING:
     from hubtty.app import App
 
 
+_MAX_RATE_LIMIT_ATTEMPTS = 5
+
+
 class Sync(HTTPClient):
     """Main sync orchestrator - manages task queue and sync thread.
 
@@ -148,17 +151,16 @@ class Sync(HTTPClient):
             task: Task to run, or None to get next from queue.
 
         Returns:
-            The task to retry (if offline), or None.
+            The task to retry after backoff, or None.
         """
         if not task:
             task = self.queue.get()
         self.log.debug('Run: %s', task)
+        cooldown = None
+        succeeded = False
         try:
             task.run(self)
-            task.complete(True)
-            self.queue.complete(task)
-            if task.followup:
-                self.submitTask(task.followup)
+            succeeded = True
         except (
             requests.ConnectionError,
             OfflineError,
@@ -166,100 +168,80 @@ class Sync(HTTPClient):
             requests.exceptions.ChunkedEncodingError,
             requests.exceptions.ReadTimeout,
         ) as e:
-            self.log.warning("Offline due to: %s", e)
-
-            # Calculate backoff time
-            if isinstance(e, RateLimitError):
-                backoff = self._calculate_rate_limit_backoff(e)
+            rate_limited = isinstance(e, RateLimitError)
+            backoff = self._calculate_rate_limit_backoff(e) if rate_limited else 30
+            if (rate_limited and e.uses_bounded_retries
+                    and self.consecutive_rate_limit_errors >= _MAX_RATE_LIMIT_ATTEMPTS):
+                self.log.error('Rate limit retries exhausted for %s: %s', task, e)
+                cooldown = backoff
             else:
-                backoff = 30  # Fixed backoff for non-rate-limit errors
-
-            if not self.offline:
-                self.submitTask(UploadReviewsTask(priority=HIGH_PRIORITY))
-            self.offline = True
-            self.app.status.update(offline=True, refresh=False)
-            os.write(pipe, b'refresh\n')
-            time.sleep(backoff)
-            return task
+                if rate_limited and e.is_graphql:
+                    self.log.warning('GraphQL throttled: %s', e)
+                    self.offline = False
+                else:
+                    self.log.warning('Offline due to: %s', e)
+                    if not self.offline:
+                        self.submitTask(UploadReviewsTask(priority=HIGH_PRIORITY))
+                    self.offline = True
+                self.app.status.update(offline=self.offline, refresh=False)
+                os.write(pipe, b'refresh\n')
+                time.sleep(backoff)
+                return task
         except RestrictedError as e:
-            task.complete(False)
-            self.queue.complete(task)
             self.log.warning("Failed to run task %s: %s", task, e)
-            self.app.status.update(error=True, refresh=False)
         except Exception:
-            task.complete(False)
-            self.queue.complete(task)
             self.log.exception('Exception running task %s', task)
+
+        task.complete(succeeded)
+        self.queue.complete(task)
+        if not succeeded:
             self.app.status.update(error=True, refresh=False)
         self.offline = False
         self.consecutive_rate_limit_errors = 0
+        if succeeded and task.followup:
+            self.submitTask(task.followup)
         self.app.status.update(offline=False, refresh=False)
         for r in task.results:
             self.result_queue.put(r)
         os.write(pipe, b'refresh\n')
+        if cooldown is not None:
+            # The next queued task must also respect the final throttle.
+            time.sleep(cooldown)
         return None
 
     def _calculate_rate_limit_backoff(self, error: RateLimitError) -> int:
         """Calculate backoff time for rate limit errors.
 
-        For primary rate limits: Use the timing from the error
-        For secondary rate limits: Use exponential backoff
-
-        Per GitHub docs:
-        - If retry-after present: use it
-        - If x-ratelimit-reset present: use it
-        - Otherwise: wait 1 min, then exponentially increase
+        Use the server's timing for primary limits and the first secondary
+        limit when available. Repeated secondary limits use exponential backoff
+        without retrying sooner than the current Retry-After.
 
         Args:
             error: RateLimitError with timing information.
 
         Returns:
-            Number of seconds to wait before retrying.
-
-        Raises:
-            RateLimitError: If max retries (5) exceeded for secondary rate limits.
+            Number of seconds to wait before retrying or processing more work.
         """
-        # Primary rate limits: Use exact timing from headers
+        if error.uses_bounded_retries:
+            self.consecutive_rate_limit_errors += 1
+
+        # Primary and unknown-scope limits: Use header timing or the fallback.
         if not error.is_secondary:
             if error.retry_after:
                 return error.retry_after
             if error.reset_time:
                 return max(1, error.reset_time - int(time.time()))
-            # Shouldn't happen for primary, but fallback to 60s
             return 60
 
         # Secondary rate limits: Exponential backoff
-        self.consecutive_rate_limit_errors += 1
+        if self.consecutive_rate_limit_errors == 1 and error.retry_after:
+            backoff = error.retry_after
+        else:
+            exponential_delay = min(60 * (2 ** (self.consecutive_rate_limit_errors - 1)), 600)
+            backoff = max(exponential_delay, error.retry_after or 0)
 
-        # If we have timing info from headers, use it for first attempt
-        if self.consecutive_rate_limit_errors == 1:
-            if error.retry_after:
-                self.log.info(
-                    'Secondary rate limit (attempt 1), using retry-after: %ds',
-                    error.retry_after,
-                )
-                return error.retry_after
-            # GitHub says "wait at least one minute"
-            self.log.info('Secondary rate limit (attempt 1), waiting 60s')
-            return 60
-
-        # Subsequent attempts: Exponential backoff
-        # 60s, 120s, 240s, 480s, max 600s (10 min)
-        backoff = min(60 * (2 ** (self.consecutive_rate_limit_errors - 1)), 600)
-
-        self.log.info(
-            'Secondary rate limit (attempt %d), exponential backoff: %ds',
-            self.consecutive_rate_limit_errors,
-            backoff,
-        )
-
-        # Give up after 5 attempts
-        if self.consecutive_rate_limit_errors >= 5:
-            self.log.error('Hit secondary rate limit 5 times, giving up on task')
-            # Reset counter and raise to fail the task
-            self.consecutive_rate_limit_errors = 0
-            raise error
-
+        self.log.info('Secondary rate limit (attempt %d), waiting %ds',
+                      self.consecutive_rate_limit_errors, backoff)
         return backoff
 
     def syncSubscribedRepositories(self) -> None:

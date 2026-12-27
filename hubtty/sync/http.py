@@ -33,6 +33,11 @@ if TYPE_CHECKING:
 SearchResult = namedtuple('SearchResult', ['items', 'total_count'])
 
 
+def _rate_limit_header(response: requests.Response, name: str) -> Optional[int]:
+    value = response.headers.get(name)
+    return int(value) if value else None
+
+
 class HTTPClient:
     """Handles all HTTP communication with the GitHub API.
 
@@ -56,6 +61,7 @@ class HTTPClient:
         self.log = logging.getLogger('hubtty.sync')
         # ETag cache: path -> (etag_value, cached_response)
         self._etag_cache: Dict[str, tuple] = {}
+        self._graphql_resume_at = 0.0
 
     def url(self, path: str) -> str:
         """Convert a path to a full URL.
@@ -153,48 +159,41 @@ class HTTPClient:
                 f"Received {response.status_code} status code: {response.text}"
             )
 
-    def _handle_rate_limit_response(self, response: requests.Response) -> None:
+    def _handle_rate_limit_response(self, response: requests.Response, *,
+                                    is_graphql: bool = False) -> None:
         """Extract rate limit info and raise RateLimitError.
 
         Args:
             response: HTTP response with rate limit error.
+            is_graphql: Whether the response came from a GraphQL request.
 
         Raises:
             RateLimitError: Always raised with extracted rate limit context.
         """
-        retry_after = response.headers.get('Retry-After')
-        reset_time = response.headers.get('X-RateLimit-Reset')
-        remaining = response.headers.get('X-RateLimit-Remaining')
+        retry_after = _rate_limit_header(response, 'Retry-After')
+        reset_time = _rate_limit_header(response, 'X-RateLimit-Reset')
+        remaining = _rate_limit_header(response, 'X-RateLimit-Remaining')
 
-        # Convert to integers if present
-        retry_after_int = int(retry_after) if retry_after else None
-        reset_time_int = int(reset_time) if reset_time else None
-        remaining_int = int(remaining) if remaining else None
+        is_secondary = retry_after is not None or (remaining is not None and remaining != 0)
 
-        # Determine if this is a secondary rate limit
-        # Secondary: Has retry-after OR (remaining != 0)
-        is_secondary = bool(retry_after) or (
-            remaining_int is not None and remaining_int != 0
-        )
-
-        # Build informative error message
         parts = [f"Rate limit exceeded (HTTP {response.status_code})"]
-        if retry_after_int:
-            parts.append(f"retry-after: {retry_after_int}s")
-        if reset_time_int:
-            parts.append(f"reset: {reset_time_int}")
-        if remaining_int is not None:
-            parts.append(f"remaining: {remaining_int}")
+        if retry_after:
+            parts.append(f"retry-after: {retry_after}s")
+        if reset_time:
+            parts.append(f"reset: {reset_time}")
+        if remaining is not None:
+            parts.append(f"remaining: {remaining}")
 
         message = ", ".join(parts)
 
         raise RateLimitError(
             message,
-            reset_time=reset_time_int,
-            retry_after=retry_after_int,
-            remaining=remaining_int,
+            reset_time=reset_time,
+            retry_after=retry_after,
+            remaining=remaining,
             is_secondary=is_secondary,
             url=response.url,
+            is_graphql=is_graphql,
         )
 
     def _should_handle_rate_limit(self, response: requests.Response) -> bool:
@@ -541,6 +540,15 @@ class HTTPClient:
         """
         self._mutating_request('delete', path, data, headers, response_callback)
 
+    def wait_for_graphql_quota(self) -> None:
+        """Wait for deferred quota before entering a database session."""
+        delay = self._graphql_resume_at - time.monotonic()
+        if delay > 0:
+            self.log.info('Waiting %.1f seconds for GraphQL quota on %s',
+                          delay, self.graphql_url())
+            time.sleep(delay)
+        self._graphql_resume_at = 0.0
+
     def graphql(
         self,
         query: str,
@@ -565,8 +573,10 @@ class HTTPClient:
             The parsed ``data`` object from the GraphQL response.
 
         Raises:
-            Exception: If the response contains a top-level ``errors``
-                array, or the HTTP response itself is an error.
+            RateLimitError: If GitHub explicitly throttled the request.
+            GraphQLError: If the response is not a JSON object, contains
+                other GraphQL errors or an invalid ``data`` or ``errors`` field,
+                or has a non-200 status after HTTP validation.
         """
         if not response_callback:
             response_callback = self.checkResponse
@@ -583,46 +593,65 @@ class HTTPClient:
         self.log.debug('GRAPHQL: %s', url)
         self.log.debug('body: %s', body)
 
-        # Retry loop for rate limiting, matching _mutating_request().
-        max_attempts = 3
-        for attempt in range(max_attempts):
-            r = self.session.post(
-                url,
-                data=json.dumps(body).encode('utf8'),
-                timeout=TIMEOUT,
-                headers=headers,
-            )
+        self.wait_for_graphql_quota()
 
-            if self._should_handle_rate_limit(r):
-                if attempt < max_attempts - 1:
-                    self._wait_for_rate_limit(r, url)
-                    continue  # Retry
-                else:
-                    # Last attempt, let it raise.
-                    response_callback(r)
-                    break
-            else:
-                response_callback(r)
+        r = self.session.post(
+            url,
+            data=json.dumps(body).encode('utf8'),
+            timeout=TIMEOUT,
+            headers=headers,
+        )
+        if r.status_code in (403, 429) and (
+            r.headers.get('Retry-After') or self._should_handle_rate_limit(r)
+        ):
+            self._handle_rate_limit_response(r, is_graphql=True)
+        response_callback(r)
+        if r.status_code != 200:
+            raise GraphQLError(
+                f"GraphQL request failed with HTTP {r.status_code}: "
+                f"{r.text[:200]}")
 
-            # GraphQL returns HTTP 200 on success; reject anything else.
-            if r.status_code != 200:
-                raise GraphQLError(
-                    f"GraphQL request failed with HTTP {r.status_code}: "
-                    f"{r.text[:200]}")
-
+        # The operation may have used the last quota unit. Delay the next
+        # request without blocking delivery of this response.
+        if r.headers.get('X-RateLimit-Remaining') == '0':
+            delay = 60
             try:
-                result = json.loads(r.text)
-            except json.JSONDecodeError as e:
-                raise GraphQLError(
-                    f"GraphQL endpoint returned non-JSON response "
-                    f"(HTTP {r.status_code}): {r.text[:200]}"
-                ) from e
-            if result.get('errors'):
-                raise GraphQLError(f"GraphQL error: {result['errors']}")
-            return result.get('data') or {}
+                retry_after = _rate_limit_header(r, 'Retry-After')
+                if retry_after is not None:
+                    delay = retry_after
+                elif (reset_time := _rate_limit_header(r, 'X-RateLimit-Reset')) is not None:
+                    delay = reset_time - time.time()
+            except ValueError:
+                pass
+            self._graphql_resume_at = time.monotonic() + delay
 
-        # Unreachable: the loop always returns or raises.
-        raise GraphQLError("GraphQL request failed after exhausting rate-limit retries")
+        try:
+            result = json.loads(r.text)
+        except json.JSONDecodeError as e:
+            raise GraphQLError(
+                f"GraphQL endpoint returned non-JSON response "
+                f"(HTTP {r.status_code}): {r.text[:200]}"
+            ) from e
+        if not isinstance(result, dict):
+            raise GraphQLError('GraphQL response is not an object')
+        data = result.get('data')
+        if data is not None and not isinstance(data, dict):
+            raise GraphQLError('GraphQL response data field is not an object or null')
+        errors = result.get('errors', [])
+        if not isinstance(errors, list):
+            raise GraphQLError('GraphQL response errors field is not an array')
+        if errors:
+            # Only request-level throttles are safe to retry. A field-level
+            # error or partial data can accompany a mutation that ran.
+            if data is None and all(
+                isinstance(error, dict) and error.get('path') is None
+                and (error.get('type') in ('RATE_LIMIT', 'RATE_LIMITED')
+                     or error.get('code') == 'graphql_rate_limit')
+                for error in errors
+            ):
+                self._handle_rate_limit_response(r, is_graphql=True)
+            raise GraphQLError(f'GraphQL error: {errors}', errors=errors, data=data)
+        return data if data is not None else {}
 
     def query(self, query: str) -> SearchResult:
         """Execute a GitHub search query.

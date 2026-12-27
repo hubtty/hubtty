@@ -14,12 +14,14 @@
 
 """Tests for Sync class."""
 
+import json
 import pytest
 import time
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
-from hubtty.sync.sync import Sync
 from hubtty.sync.exceptions import RateLimitError
+from hubtty.sync.sync import Sync
+from hubtty.sync.task import Task
 
 
 @pytest.fixture
@@ -55,11 +57,12 @@ class TestRateLimitBackoff:
         assert backoff == 45
         assert sync_instance.consecutive_rate_limit_errors == 0
 
-    def test_primary_rate_limit_uses_reset_time(self, sync_instance):
+    @pytest.mark.parametrize('is_graphql', [False, True])
+    def test_primary_rate_limit_uses_reset_time(self, sync_instance, is_graphql):
         """Primary rate limit uses reset time when retry-after absent."""
         reset_time = int(time.time()) + 30
         error = RateLimitError(
-            "Rate limited", reset_time=reset_time, is_secondary=False
+            "Rate limited", reset_time=reset_time, remaining=0, is_graphql=is_graphql
         )
 
         backoff = sync_instance._calculate_rate_limit_backoff(error)
@@ -120,35 +123,12 @@ class TestRateLimitBackoff:
         assert backoff4 == 480
         assert sync_instance.consecutive_rate_limit_errors == 4
 
-    def test_secondary_rate_limit_max_backoff_600s(self, sync_instance):
-        """Secondary rate limit backoff capped at 600s (10 minutes)."""
-        error = RateLimitError("Rate limited", is_secondary=True)
-
-        # Test attempt 4: Should be 480s (60 * 2^3)
-        sync_instance.consecutive_rate_limit_errors = 3
-        backoff = sync_instance._calculate_rate_limit_backoff(error)
-        assert backoff == 480  # 60 * 2^3
-        assert sync_instance.consecutive_rate_limit_errors == 4
-
-        # Note: We can't test higher attempts because >= 5 raises.
-        # The cap of 600s is a safety measure for the formula
-        # but in practice we give up after attempt 5.
-        # The cap would only apply if the counter somehow got corrupted
-        # or if we change the max attempts in the future.
-
-    def test_secondary_rate_limit_gives_up_after_5_attempts(self, sync_instance):
-        """Secondary rate limit raises after 5 attempts."""
-        error = RateLimitError("Rate limited", is_secondary=True)
-
-        # Set to 4 attempts already
+    @pytest.mark.parametrize('retry_after, delay', [(None, 600), (900, 900)])
+    def test_final_secondary_cooldown(self, sync_instance, retry_after, delay):
+        error = RateLimitError('Rate limited', retry_after=retry_after, is_secondary=True)
         sync_instance.consecutive_rate_limit_errors = 4
-
-        # 5th attempt should raise
-        with pytest.raises(RateLimitError):
-            sync_instance._calculate_rate_limit_backoff(error)
-
-        # Counter should be reset
-        assert sync_instance.consecutive_rate_limit_errors == 0
+        assert sync_instance._calculate_rate_limit_backoff(error) == delay
+        assert sync_instance.consecutive_rate_limit_errors == 5
 
     def test_consecutive_errors_reset_on_success(self, sync_instance):
         """Consecutive error counter resets after successful request."""
@@ -167,4 +147,69 @@ class TestRateLimitBackoff:
         backoff = sync_instance._calculate_rate_limit_backoff(error)
         assert backoff == 60  # Back to first attempt
         assert sync_instance.consecutive_rate_limit_errors == 1
+
+
+@pytest.mark.parametrize('retry_afters, expected_delays', [
+    pytest.param((5, 300, 7, 5, 900), (5, 300, 240, 480, 900), id='retry-after'),
+    pytest.param(None, (60, 60, 60, 60, 60), id='headerless'),
+])
+def test_worker_recovers_after_exhausting_graphql_retries(sync_instance, retry_afters,
+                                                         expected_delays):
+    sync = sync_instance
+    next_task = sync.queue.get()  # Submit the startup account task again during backoff.
+    sync.queue.complete(next_task)
+    limited_task = Task()
+    limited_query = 'query { viewer { login } }'
+    next_query = 'query { viewer { id } }'
+    limited_task.run = Mock(side_effect=lambda sync: sync.graphql(limited_query))
+    next_task.run = Mock(side_effect=lambda sync: sync.graphql(next_query))
+    sync.submitTask(limited_task)
+
+    success = Mock(status_code=200, headers={}, text='{"data": {"viewer": {"id": "1"}}}')
+    headerless = Mock(status_code=200, headers={}, url=sync.graphql_url(),
+                      text='{"errors": [{"type": "RATE_LIMITED"}]}')
+    delays = iter(retry_afters or ())
+    get = sync.queue.get
+
+    def respond(url, *, data, **kwargs):
+        query = json.loads(data)['query']
+        if query == next_query:
+            return success
+        assert query == limited_query
+        if retry_afters is None:
+            return headerless
+        return Mock(status_code=429, headers={'Retry-After': str(next(delays))}, url=url)
+
+    def get_or_stop():
+        if not sync.queue.qsize():
+            raise StopIteration
+        return get()
+
+    def check_backoff(seconds):
+        assert not sync.offline
+        assert pipe_write.call_count == post.call_count
+        if post.call_count == 1:
+            sync.submitTask(next_task)
+            assert next_task.succeeded is None
+            assert sync.queue.qsize() == 2
+        elif post.call_count == 5:
+            assert limited_task.wait(timeout=0) is False
+            assert sync.queue.qsize() == 1
+            sync.app.status.update.assert_any_call(error=True, refresh=False)
+            next_task.run.assert_not_called()
+
+    with patch.object(sync.session, 'post', side_effect=respond) as post, \
+            patch.object(sync.queue, 'get', side_effect=get_or_stop), \
+            patch('hubtty.sync.sync.os.write') as pipe_write, \
+            patch('hubtty.sync.sync.time.sleep', side_effect=check_backoff) as sleep:
+        with pytest.raises(StopIteration):
+            sync.run(pipe=1)
+
+    assert sleep.call_args_list == [call(delay) for delay in expected_delays]
+    assert limited_task.run.call_count == 5
+    next_task.run.assert_called_once_with(sync)
+    assert next_task.succeeded is True
+    assert post.call_count == 6
+    assert sync.queue.qsize() == 0
+    assert sync.consecutive_rate_limit_errors == 0
 
