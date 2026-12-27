@@ -394,6 +394,7 @@ class App:
 
         self.sync_pipe = self.loop.watch_pipe(self.refresh)
         self.error_queue = queue.Queue()
+        self._queued_error_overlay = None
         self.error_pipe = self.loop.watch_pipe(self._errorPipeInput)
         self.logged_warnings = set()
         self.command_pipe = self.loop.watch_pipe(self._commandPipeInput)
@@ -657,6 +658,8 @@ class App:
             self.screens.append(self.frame.body)
         self.clearInputBuffer()
         self.frame.body = widget
+        if not push:
+            self._queuedErrorScreenChanged()
 
     def getPreviousScreen(self):
         if not self.screens:
@@ -676,6 +679,7 @@ class App:
         self.clearInputBuffer()
         self.frame.body = widget
         self.refresh(force=True)
+        self._queuedErrorScreenChanged()
 
     def findPullRequestList(self):
         for widget in reversed(self.screens):
@@ -689,6 +693,7 @@ class App:
             widget = self.screens.pop()
             self.clearInputBuffer()
             self.frame.body = widget
+        self._queuedErrorScreenChanged()
 
     def refresh(self, data=None, force=False):
         widget = self.frame.body
@@ -986,9 +991,32 @@ class App:
         local = utc.astimezone(dateutil.tz.tzlocal())
         return local
 
+    def queueError(self, message, title='Error'):
+        """Send an error dialog to the UI thread."""
+        self.error_queue.put((title, message))
+        os.write(self.error_pipe, b'error\n')
+
     def _errorPipeInput(self, data=None):
-        (title, message) = self.error_queue.get()
+        if self._queued_error_overlay is None:
+            self._showNextQueuedError()
+
+    def _queuedErrorScreenChanged(self):
+        overlay = self._queued_error_overlay
+        if overlay is None or self.frame.body is overlay:
+            return
+        # A dialog beneath another screen or popup has not been dismissed.
+        if any(screen is overlay for screen in self.screens):
+            return
+        self._queued_error_overlay = None
+        self._showNextQueuedError()
+
+    def _showNextQueuedError(self):
+        try:
+            title, message = self.error_queue.get_nowait()
+        except queue.Empty:
+            return
         self.error(message, title=title)
+        self._queued_error_overlay = self.frame.body
 
     def _showWarning(self, message, category, filename, lineno,
                      file=None, line=None):
@@ -1006,8 +1034,7 @@ class App:
             return
         if category == requestsexceptions.InsecureRequestWarning:
             return
-        self.error_queue.put(('Warning', m))
-        os.write(self.error_pipe, b'error\n')
+        self.queueError(m, title='Warning')
 
     def _commandPipeInput(self, data=None):
         (command, data) = self.command_queue.get()
