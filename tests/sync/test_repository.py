@@ -14,9 +14,14 @@
 
 """Tests for repository synchronization tasks."""
 
-from unittest.mock import Mock, MagicMock
+import json
+from types import SimpleNamespace
+from unittest.mock import Mock, MagicMock, patch
+
+import pytest
 
 from hubtty.sync.http import SearchResult
+from hubtty.sync.sync import Sync
 from hubtty.sync.tasks.repository import (
     SyncRepositoryBranchesTask,
     SyncRepositoryListTask,
@@ -294,3 +299,50 @@ class TestSyncRepositoryBranchesTaskMergeSettings:
                 f'{attr} should not have been set on a falsy repo response'
         # Branch should still have been created.
         repository.createBranch.assert_called_once_with('main')
+
+    @pytest.mark.parametrize('status, headers, body', [
+        pytest.param(200, {'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '110'},
+                     {'errors': [{'type': 'RATE_LIMIT', 'code': 'graphql_rate_limit'}]},
+                     id='graphql-error'),
+        pytest.param(403, {'X-RateLimit-Remaining': '100', 'Retry-After': '10'},
+                     {'message': 'Secondary rate limit'}, id='http-forbidden'),
+    ])
+    def test_classic_queue_throttle_preserves_cached_settings(self, mock_app, status, headers, body):
+        sync = Sync(mock_app, disable_background_sync=True)
+        sync.queue.complete(sync.queue.get())  # Discard the startup account task.
+        branch = SimpleNamespace(name='main', merge_queue_required=True,
+                                 merge_queue_method='squash')
+        repository = self._setup(sync, {}, remote_branches=[{'name': 'main'}])
+        repository.branches = [branch]
+        repository.pull_requests = [SimpleNamespace(branch='main', state='open')]
+        sync.get.side_effect = [{}, [{'name': 'main'}], []] * 2
+        throttle = Mock(status_code=status, headers=headers,
+                        url=sync.graphql_url(), text=json.dumps(body))
+        success = Mock(status_code=200, headers={}, text=json.dumps({
+            'data': {'repository': {'mergeQueue': {
+                'configuration': {'mergeMethod': 'REBASE'},
+            }}},
+        }))
+        task = SyncRepositoryBranchesTask('org/repo')
+        sync.submitTask(task)
+
+        with patch.object(sync.session, 'post', side_effect=[throttle, success]) as post, \
+                patch('hubtty.sync.http.time.time', return_value=100), \
+                patch('hubtty.sync.http.time.monotonic', return_value=10) as clock, \
+                patch('hubtty.sync.sync.time.sleep') as sleep, \
+                patch('hubtty.sync.sync.os.write'):
+            retry = sync._run(pipe=1)
+            assert retry is task
+            assert not sync.offline
+            post.assert_called_once()
+            sleep.assert_called_once_with(10)
+            assert branch.merge_queue_required is True
+            assert branch.merge_queue_method == 'squash'
+
+            clock.return_value += 10
+            assert sync._run(pipe=1, task=retry) is None
+
+        assert post.call_count == 2
+        assert task.succeeded is True
+        assert branch.merge_queue_required is True
+        assert branch.merge_queue_method == 'rebase'

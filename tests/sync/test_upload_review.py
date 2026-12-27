@@ -14,18 +14,31 @@
 
 """Tests for UploadReviewTask and SendMergeTask."""
 
-import pytest
+import datetime
+import json
 from unittest.mock import Mock, MagicMock, patch
 
+import pytest
+import requests
+
+from hubtty.app import StatusHeader
+from hubtty.db import Database
+from hubtty.sync.constants import HIGH_PRIORITY
+from hubtty.sync.exceptions import GraphQLError
+from hubtty.sync.sync import Sync
+from hubtty.sync.tasks.pull_request import SyncPullRequestTask
 from hubtty.sync.tasks.upload import (
     ENQUEUE_PULL_REQUEST_MUTATION,
     SendMergeTask,
     UploadReviewTask,
+    UploadReviewsTask,
+    _enqueue_pull_request,
 )
 
 
 PR_ID = 'owner/repo/pulls/1'
 SHA = 'a' * 40
+ENQUEUE_SUCCESS = {'enqueuePullRequest': {'mergeQueueEntry': {'id': 'ENTRY123'}}}
 
 
 def _make_env(event, body, draft_comments=None):
@@ -213,19 +226,15 @@ def _make_merge_env(merge_method, commit_title=None, commit_message=None,
     sync = Mock()
     sync.app = app
     sync.put = Mock()
-    sync.graphql = Mock(return_value={})
+    sync.graphql = Mock(return_value=ENQUEUE_SUCCESS)
     sync.submitTask = Mock()
 
     return sync, session, pending_merge, pr
 
 
 def _run_merge(sync, pending_merge_key=1):
-    """Run SendMergeTask with SyncPullRequestTask patched out."""
     task = SendMergeTask(pending_merge_key=pending_merge_key)
-    with patch('hubtty.sync.tasks.pull_request.SyncPullRequestTask') as mock_cls:
-        mock_cls.return_value.run = Mock()
-        mock_cls.return_value.results = []
-        task.run(sync)
+    task.run(sync)
     return task
 
 
@@ -260,15 +269,11 @@ class TestSendMergeTaskDirectMerge(object):
         assert 'commit_title' not in sent_data
         assert 'commit_message' not in sent_data
 
-    def test_submits_followup_sync_pull_request_task(self):
+    def test_sets_followup_sync_pull_request_task(self):
         sync, session, pm, pr = _make_merge_env('merge')
-        with patch('hubtty.sync.tasks.pull_request.SyncPullRequestTask') as mock_cls:
-            mock_cls.return_value.run = Mock()
-            mock_cls.return_value.results = []
-            task = SendMergeTask(pending_merge_key=1)
-            task.run(sync)
-        sync.submitTask.assert_called_once()
-        assert mock_cls.call_args[0][0] == PR_ID
+        task = _run_merge(sync)
+        assert task.followup == SyncPullRequestTask(PR_ID, priority=task.priority)
+        sync.submitTask.assert_not_called()
 
 
 class TestSendMergeTaskQueueMerge(object):
@@ -282,6 +287,7 @@ class TestSendMergeTaskQueueMerge(object):
             ENQUEUE_PULL_REQUEST_MUTATION, {'id': 'NODE123'})
         sync.put.assert_not_called()
         session.delete.assert_called_once_with(pm)
+        sync.app.queueError.assert_not_called()
 
     def test_missing_node_id_syncs_then_enqueues(self):
         sync, session, pm, pr = _make_merge_env('queue', node_id=None)
@@ -289,8 +295,9 @@ class TestSendMergeTaskQueueMerge(object):
         refreshed_pr.node_id = 'REFRESHED'
         session.getPullRequestByPullRequestID = Mock(return_value=refreshed_pr)
 
-        _run_merge(sync)
-
+        with patch.object(SyncPullRequestTask, 'run', autospec=True) as refresh:
+            _run_merge(sync)
+        assert refresh.call_args.args[0].pr_id == PR_ID
         sync.graphql.assert_called_once_with(
             ENQUEUE_PULL_REQUEST_MUTATION, {'id': 'REFRESHED'})
 
@@ -305,3 +312,243 @@ class TestSendMergeTaskQueueMerge(object):
             with pytest.raises(Exception, match='node id'):
                 task.run(sync)
         sync.graphql.assert_not_called()
+
+
+CLOSED_PR_REJECTION = (
+    'Pull request is closed and Pull request 21 of 66 required status checks '
+    'are expected.'
+)
+CHECKS_REJECTION = 'Pull request 21 of 66 required status checks are expected.'
+
+
+def _enqueue_error(message=CLOSED_PR_REJECTION):
+    return {'type': 'UNPROCESSABLE', 'path': ['enqueuePullRequest'],
+            'locations': [{'line': 3, 'column': 3}], 'message': message}
+
+
+class TestEnqueuePullRequest:
+    def test_returns_none_for_confirmed_enqueue(self, mock_sync):
+        mock_sync.graphql.return_value = ENQUEUE_SUCCESS
+        assert _enqueue_pull_request(mock_sync, PR_ID, 'NODE123') is None
+
+    @pytest.mark.parametrize('data', [None, {}, {'enqueuePullRequest': None}])
+    def test_returns_combined_rejection(self, mock_sync, data):
+        mock_sync.graphql.side_effect = GraphQLError(
+            'GraphQL error', errors=[_enqueue_error('Pull request is closed'),
+                                    _enqueue_error(CHECKS_REJECTION)], data=data)
+        assert _enqueue_pull_request(mock_sync, PR_ID, 'NODE123') == (
+            f'Pull request is closed; {CHECKS_REJECTION}')
+
+    @pytest.mark.parametrize('errors, data', [
+        ([], None),
+        ([{'message': 'unknown failure'}], None),
+        ([_enqueue_error(), dict(_enqueue_error(), type='INTERNAL')], None),
+        ([_enqueue_error(), dict(_enqueue_error(), path=['otherMutation'])], None),
+        ([_enqueue_error(), None], None),
+        ([dict(_enqueue_error(), path=['enqueuePullRequest', 'mergeQueueEntry'])], None),
+        ([dict(_enqueue_error(), path=['enqueuePullRequest', None])], None),
+        ([dict(_enqueue_error(), path='enqueuePullRequest')], None),
+        ([dict(_enqueue_error(), message=None)], None),
+        ([dict(_enqueue_error(), message='   ')], None),
+        ([_enqueue_error()], ENQUEUE_SUCCESS),
+        ([_enqueue_error()], {'enqueuePullRequest': []}),
+    ])
+    def test_unrecognized_or_ambiguous_error_propagates(self, mock_sync, errors, data):
+        error = GraphQLError('GraphQL error', errors=errors, data=data)
+        mock_sync.graphql.side_effect = error
+
+        with pytest.raises(GraphQLError) as exc:
+            _enqueue_pull_request(mock_sync, PR_ID, 'NODE123')
+
+        assert exc.value is error
+
+    @pytest.mark.parametrize('data', [{}, {'enqueuePullRequest': None},
+                                      {'enqueuePullRequest': {}}])
+    def test_missing_queue_entry_raises(self, mock_sync, data):
+        mock_sync.graphql.return_value = data
+        with pytest.raises(GraphQLError, match='did not confirm'):
+            _enqueue_pull_request(mock_sync, PR_ID, 'NODE123')
+
+    @pytest.mark.parametrize('entry', [None, 'ENTRY', {}, {'id': 1}, {'id': '  '}])
+    def test_invalid_queue_entry_raises(self, mock_sync, entry):
+        mock_sync.graphql.return_value = {'enqueuePullRequest': {'mergeQueueEntry': entry}}
+        with pytest.raises(GraphQLError, match='did not confirm'):
+            _enqueue_pull_request(mock_sync, PR_ID, 'NODE123')
+
+
+@pytest.mark.parametrize('lookup', ['initial', 'before-api'])
+@pytest.mark.parametrize('method', ['queue', 'squash'])
+def test_missing_pending_action_is_noop(lookup, method):
+    sync, session, pm, pr = _make_merge_env(method)
+    session.getPendingMerge.side_effect = (
+        [None] if lookup == 'initial' else [pm, None])
+    task = _run_merge(sync)
+    session.delete.assert_not_called()
+    sync.graphql.assert_not_called()
+    sync.put.assert_not_called()
+    sync.app.queueError.assert_not_called()
+    assert task.followup is None
+    sync.submitTask.assert_not_called()
+
+
+@pytest.fixture
+def merge_database(mock_app, tmp_path):
+    database = Database(mock_app, f'sqlite:///{tmp_path / "hubtty.db"}', None)
+    try:
+        with database.getSession() as session:
+            repo = session.createRepository('owner/repo')
+            author = session.createAccount(1, username='author')
+            now = datetime.datetime.now(datetime.timezone.utc)
+            pr = repo.createPullRequest(
+                id=1, author=author, number=1, branch='main', pr_id=PR_ID,
+                title='Test PR', body='', created=now, updated=now,
+                state='open', additions=0, deletions=0,
+                html_url='https://github.com/owner/repo/pull/1',
+                merged=False, mergeable=True, node_id='NODE123')
+            pm = pr.createPendingMerge(SHA, 'queue')
+            key = pm.key
+        yield database, key
+    finally:
+        database.session.remove()
+        database.engine.dispose()
+
+
+@pytest.fixture
+def enqueue_sync(mock_app, merge_database):
+    mock_app.db, key = merge_database
+    sync = Sync(mock_app, disable_background_sync=True)
+    # Remove the startup account task so the runner picks up the merge.
+    sync.queue.complete(sync.queue.get())
+    mock_app.sync = sync
+    mock_app.status = StatusHeader(mock_app)
+    mock_app.status.update(title='Test PR')
+    return sync, key
+
+
+def _graphql_response(body):
+    return Mock(status_code=200, headers={'X-RateLimit-Remaining': '100'},
+                text=json.dumps(body))
+
+
+class TestSendMergeTaskTransactions:
+    def test_ambiguous_response_rolls_back_deletion(self, enqueue_sync):
+        sync, key = enqueue_sync
+        response = _graphql_response({'data': ENQUEUE_SUCCESS, 'errors': [_enqueue_error()]})
+        task = SendMergeTask(key)
+        with patch.object(sync.session, 'post', return_value=response):
+            with pytest.raises(GraphQLError):
+                task.run(sync)
+
+        with sync.app.db.getSession() as session:
+            assert session.getPendingMerge(key) is not None
+        sync.app.queueError.assert_not_called()
+        assert task.followup is None
+
+    def test_deferred_quota_wait_leaves_database_available(self, enqueue_sync):
+        sync, key = enqueue_sync
+        database = sync.app.db
+        lookup = _graphql_response({'data': {'viewer': {'login': 'test'}}})
+        lookup.headers.update({'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': '110'})
+        enqueue = _graphql_response({'data': ENQUEUE_SUCCESS})
+
+        def check_database_available(delay):
+            assert delay == 6
+            post.assert_called_once()
+            # Fail without hanging if SendMergeTask already holds the lock.
+            assert database.lock.acquire(blocking=False)
+            database.lock.release()
+            with database.getSession() as session:
+                assert session.getPendingMerge(key) is not None
+
+        with patch.object(sync.session, 'post', side_effect=[lookup, enqueue]) as post, \
+                patch('hubtty.sync.http.time.sleep', side_effect=check_database_available) as sleep, \
+                patch('hubtty.sync.http.time.time', return_value=100), \
+                patch('hubtty.sync.http.time.monotonic', return_value=10) as clock:
+            sync.graphql('query { viewer { login } }')
+            sleep.assert_not_called()
+            clock.return_value += 4
+            SendMergeTask(key).run(sync)
+
+        sleep.assert_called_once_with(6)
+        assert post.call_count == 2
+        with database.getSession() as session:
+            assert session.getPendingMerge(key) is None
+
+    def test_last_quota_success_commits_without_replay_and_counts_refresh(self, enqueue_sync):
+        sync, key = enqueue_sync
+        task = SendMergeTask(key, priority=HIGH_PRIORITY)
+        sync.submitTask(task)
+        response = _graphql_response({'data': ENQUEUE_SUCCESS})
+        response.headers['X-RateLimit-Remaining'] = '0'
+        with patch.object(sync.session, 'post', return_value=response) as post, \
+                patch('hubtty.sync.http.time.sleep') as sleep, \
+                patch('hubtty.sync.sync.os.write'):
+            assert sync._run(pipe=1) is None
+
+        post.assert_called_once()
+        sleep.assert_not_called()
+        assert task.succeeded is True
+        with sync.app.db.getSession() as session:
+            assert session.getPendingMerge(key) is None
+        sync.app.queueError.assert_not_called()
+        assert sync.queue.find(SyncPullRequestTask, HIGH_PRIORITY) == [
+            SyncPullRequestTask(PR_ID, priority=HIGH_PRIORITY)]
+        sync.app.status.refresh()
+        assert sync.app.status.sync_text.get_text()[0].strip() == 'Sync: 1'
+
+    @pytest.mark.parametrize('retry_cause, delay', [('throttle', 5), ('timeout', 30)])
+    def test_rejection_after_retry_commits_before_reporting_and_queues_refresh(
+            self, enqueue_sync, retry_cause, delay, caplog):
+        sync, key = enqueue_sync
+        first = (Mock(status_code=429, headers={'Retry-After': '5'}, url=sync.graphql_url())
+                 if retry_cause == 'throttle' else requests.exceptions.ReadTimeout())
+        rejection = _graphql_response({'errors': [_enqueue_error()]})
+        task = SendMergeTask(key, priority=HIGH_PRIORITY)
+        sync.submitTask(task)
+
+        def check_backoff(seconds):
+            assert seconds == delay
+            post.assert_called_once()
+            assert sync.app.db.lock.acquire(blocking=False)
+            sync.app.db.lock.release()
+            with sync.app.db.getSession() as session:
+                assert session.getPendingMerge(key) is not None
+
+        def check_notification(message):
+            assert sync.app.db.lock.acquire(blocking=False)
+            sync.app.db.lock.release()
+            with sync.app.db.getSession() as session:
+                assert session.getPendingMerge(key) is None
+            assert PR_ID in message
+            assert CLOSED_PR_REJECTION in message
+            assert 'pending merge request was cleared' in message
+            assert 'Submit a new merge request' in message
+
+        sync.app.queueError.side_effect = check_notification
+        with patch('hubtty.sync.sync.os.write'), \
+                patch('hubtty.sync.sync.time.sleep', side_effect=check_backoff) as sleep, \
+                patch.object(sync.session, 'post', side_effect=[first, rejection]) as post:
+            retry = sync._run(pipe=1)
+            assert retry is task
+            assert sync.offline == (retry_cause == 'timeout')
+            sleep.assert_called_once_with(delay)
+            sync.app.queueError.assert_not_called()
+            assert not sync.queue.find(SyncPullRequestTask, HIGH_PRIORITY)
+
+            assert sync._run(pipe=1, task=retry) is None
+
+        assert post.call_count == 2
+        assert not sync.offline
+        assert task.succeeded is True
+        sync.app.queueError.assert_called_once()
+        message = sync.app.queueError.call_args.args[0]
+        assert any(r.message == message and r.exc_info is None for r in caplog.records)
+        UploadReviewsTask(priority=HIGH_PRIORITY).run(sync)
+        assert not sync.queue.find(SendMergeTask, HIGH_PRIORITY)
+        refreshes = sync.queue.find(SyncPullRequestTask, HIGH_PRIORITY)
+        assert refreshes == [SyncPullRequestTask(PR_ID, priority=HIGH_PRIORITY)]
+        assert refreshes[0].succeeded is None
+        sync.app.status.refresh()
+        # Only the connection failure also schedules an UploadReviewsTask.
+        expected_tasks = 2 if retry_cause == 'timeout' else 1
+        assert sync.app.status.sync_text.get_text()[0].strip() == f'Sync: {expected_tasks}'

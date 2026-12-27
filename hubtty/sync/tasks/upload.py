@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from ..task import Task
-from ..exceptions import OfflineError
+from ..exceptions import GraphQLError, OfflineError
 
 if TYPE_CHECKING:
     from ..sync import Sync
@@ -272,10 +272,36 @@ class UploadReviewTask(Task):
 ENQUEUE_PULL_REQUEST_MUTATION = """
 mutation($id: ID!) {
   enqueuePullRequest(input: {pullRequestId: $id}) {
-    mergeQueueEntry { id state position }
+    mergeQueueEntry { id }
   }
 }
 """
+
+
+def _enqueue_pull_request(sync: 'Sync', pr_id: str, node_id: str) -> str | None:
+    """Return the rejection reason or None for a confirmed enqueue."""
+    try:
+        data = sync.graphql(ENQUEUE_PULL_REQUEST_MUTATION, {'id': node_id})
+    except GraphQLError as e:
+        # A rejection with a non-null payload does not establish what happened.
+        if e.data is not None and e.data.get('enqueuePullRequest') is not None:
+            raise
+        if not (isinstance(e.errors, list) and e.errors and all(
+                isinstance(error, dict)
+                and error.get('type') == 'UNPROCESSABLE'
+                and error.get('path') == ['enqueuePullRequest']
+                and isinstance(error.get('message'), str)
+                and error['message'].strip()
+                for error in e.errors)):
+            raise
+        return '; '.join(error['message'] for error in e.errors)
+
+    payload = data.get('enqueuePullRequest') if isinstance(data, dict) else None
+    entry = payload.get('mergeQueueEntry') if isinstance(payload, dict) else None
+    entry_id = entry.get('id') if isinstance(entry, dict) else None
+    if not isinstance(entry_id, str) or not entry_id.strip():
+        raise GraphQLError(f'GitHub did not confirm enqueueing pull request {pr_id}')
+    return None
 
 
 @dataclass
@@ -303,6 +329,8 @@ class SendMergeTask(Task):
 
         with app.db.getSession() as session:
             pm = session.getPendingMerge(self.pending_merge_key)
+            if pm is None:
+                return
             pr = pm.pull_request
             pr_id = pr.pr_id
             merge_method = pm.merge_method
@@ -334,16 +362,20 @@ class SendMergeTask(Task):
                 "cannot add it to the merge queue"
             )
 
+        if merge_method == 'queue':
+            # Do not hold the database lock while waiting for quota.
+            sync.wait_for_graphql_quota()
+
         # Delete pending merge and call API (inside session for
-        # rollback).
+        # rollback on transient or unrecognized failures).
+        rejection = None
         with app.db.getSession() as session:
             pm = session.getPendingMerge(self.pending_merge_key)
             if pm is None:
                 return
             session.delete(pm)
             if merge_method == 'queue':
-                # Inside db session for rollback
-                sync.graphql(ENQUEUE_PULL_REQUEST_MUTATION, {'id': node_id})
+                rejection = _enqueue_pull_request(sync, pr_id, node_id)
             else:
                 data = dict(sha=sha, merge_method=merge_method)
                 if commit_title:
@@ -353,4 +385,12 @@ class SendMergeTask(Task):
                 # Inside db session for rollback
                 sync.put(f'repos/{pr_id}/merge', data)
 
-        sync.submitTask(SyncPullRequestTask(pr_id, priority=self.priority))
+        self.followup = SyncPullRequestTask(pr_id, priority=self.priority)
+        if rejection:
+            error_msg = (
+                f'Unable to add pull request {pr_id} to the merge queue: '
+                f'{rejection} The pending merge request was cleared. '
+                'Submit a new merge request after resolving the issue.'
+            )
+            self.log.warning(error_msg)
+            app.queueError(error_msg)

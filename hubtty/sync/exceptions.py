@@ -15,7 +15,7 @@
 
 """Exceptions for the sync module."""
 
-from typing import Optional
+from typing import Any, Dict, List, Optional
 
 
 class OfflineError(Exception):
@@ -29,8 +29,20 @@ class RestrictedError(Exception):
 
 
 class GraphQLError(Exception):
-    """Raised when a GraphQL request returns errors in the response body."""
-    pass
+    """Raised when a GraphQL request fails.
+
+    Attributes:
+        errors: Structured errors returned by GraphQL, or an empty list
+            when no error entries are available.
+        data: Partial response data, if present and valid.
+    """
+
+    def __init__(self, message: str,
+                 errors: Optional[List[Dict[str, Any]]] = None, *,
+                 data: Optional[Dict[str, Any]] = None):
+        super().__init__(message)
+        self.errors = errors if errors is not None else []
+        self.data = data
 
 
 class RateLimitError(Exception):
@@ -42,6 +54,7 @@ class RateLimitError(Exception):
         remaining: Number of requests remaining in the current quota.
         is_secondary: Whether this is a secondary rate limit.
         url: The URL that was rate limited.
+        is_graphql: Whether the throttle was reported by a GraphQL request.
     """
 
     def __init__(
@@ -52,6 +65,8 @@ class RateLimitError(Exception):
         remaining: Optional[int] = None,
         is_secondary: bool = False,
         url: Optional[str] = None,
+        *,
+        is_graphql: bool = False,
     ):
         """Initialize a RateLimitError.
 
@@ -62,6 +77,7 @@ class RateLimitError(Exception):
             remaining: Requests remaining in current quota.
             is_secondary: True if this is a secondary rate limit.
             url: The URL that triggered the rate limit.
+            is_graphql: True if the throttle came from a GraphQL request.
         """
         super().__init__(message)
         self.reset_time = reset_time
@@ -69,3 +85,9 @@ class RateLimitError(Exception):
         self.remaining = remaining
         self.is_secondary = is_secondary
         self.url = url
+        self.is_graphql = is_graphql
+
+    @property
+    def uses_bounded_retries(self) -> bool:
+        """Cap retries for secondary and unknown-scope GraphQL throttles."""
+        return self.is_secondary or (self.is_graphql and self.remaining is None)
