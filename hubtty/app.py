@@ -590,10 +590,21 @@ class App:
             (title, message) = self.custom_cmd_queue.get_nowait()
         except queue.Empty:
             return
-        # Pop the "Running..." popup only if it is still on screen.
-        # The user may have already dismissed it with OK or Esc.
-        if self._fg_cmd and self.frame.body is self._fg_cmd.overlay:
-            self.backScreen()
+        if self._fg_cmd:
+            running = self._fg_cmd.overlay
+            if self.frame.body is running:
+                self.backScreen()
+            else:
+                for index, screen in enumerate(self.screens):
+                    if screen is not running:
+                        continue
+                    # A covering popup also references Running as its background.
+                    above = (self.screens[index + 1] if index + 1 < len(self.screens)
+                             else self.frame.body)
+                    if isinstance(above, urwid.Overlay) and above.bottom_w is running:
+                        above.bottom_w = running.bottom_w
+                    del self.screens[index]
+                    break
         self._fg_cmd = None
         dialog = mywid.MessageDialog(title, message)
         urwid.connect_signal(dialog, 'close',
