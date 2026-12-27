@@ -15,14 +15,16 @@
 """Rendering tests for inline comment headers and borders."""
 
 import datetime
-from unittest.mock import Mock
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
 
 import pytest
+import urwid
 
 from hubtty import gitrepo
 from hubtty.view.diff import _comment_header, build_comment_widget
-from hubtty.view.side_diff import SideDiffComment
-from hubtty.view.unified_diff import UnifiedDiffComment
+from hubtty.view.side_diff import SideDiffComment, SideDiffView
+from hubtty.view.unified_diff import UnifiedDiffComment, UnifiedDiffView
 
 
 @pytest.fixture
@@ -66,8 +68,7 @@ def test_header_without_timestamp(app):
 ])
 def test_border_spans_every_rendered_row(app, is_reply, body):
     widget = build_comment_widget(app, {
-        'author': 'Alice', 'body': body,
-        'in_reply_to': 123 if is_reply else None,
+        'author': 'Alice', 'body': body, 'indent_reply': is_reply,
     })
     canvas = widget.render((30,))
     assert canvas.rows() > 1
@@ -95,10 +96,72 @@ def test_comment_renders_in_both_diff_layouts(app, view):
     assert 'Alice:' in canvas.decoded_text[0]
 
 
+@pytest.mark.parametrize('view_class, comment_class', [
+    (SideDiffView, SideDiffComment), (UnifiedDiffView, UnifiedDiffComment),
+])
+@pytest.mark.parametrize('old_side', [False, True], ids=['new', 'old'])
+def test_interleaved_replies_render_under_visible_parent(
+        app, monkeypatch, tmp_path, view_class, comment_class, old_side):
+    app.config.git_root = str(tmp_path)
+    app.config.hide_generated_files = False
+    app.config.generated_files = []
+    app.header = urwid.Text('')
+    app.isOwnAccount.return_value = False
+
+    chunk = gitrepo.DiffChangedChunk()
+    chunk.lines = [((1, '-', 'old'), (1, '+', 'new')),
+                   ((2, '-', 'old'), (2, '+', 'new'))]
+    diff = gitrepo.DiffFile()
+    diff.oldname = diff.newname = 'example.py'
+    diff.chunks.append(chunk)
+    repo = Mock()
+    repo.diff.return_value = [diff]
+    monkeypatch.setattr(gitrepo, 'get_repo', lambda *_: repo)
+
+    file = SimpleNamespace(key=1, path=diff.newname, old_path=None,
+                           draft_comments=[])
+    file.current_comments = [
+        SimpleNamespace(key=id_, id=id_, file=file, parent=old_side, line=line,
+                        author=SimpleNamespace(name=author), created=None,
+                        draft=False, message=body, in_reply_to=parent_id)
+        for id_, author, body, parent_id, line in [
+            (1, 'Alice', 'First thread', None, 1),
+            (2, 'Bob', 'Second thread', None, 1),
+            (3, 'Carol', 'First reply to Alice', 1, 1),
+            (4, 'Dan', 'Reply with missing parent', 99, 1),
+            (5, 'Eve', 'Second reply to Alice', 1, 1),
+            (6, 'Frank', 'Reply to a different line', 7, 1),
+            (7, 'Grace', 'Thread on line two', None, 2),
+        ]
+    ]
+    pr = SimpleNamespace(key=1, repository=SimpleNamespace(name='owner/repo'))
+    commit = SimpleNamespace(key=1, sha='abcdef1', parent='abcdef0',
+                             message='Change', pull_request=pr, files=[file])
+    pr.commits = [commit]
+    session = MagicMock()
+    app.db.getSession.return_value = session
+    session.__enter__.return_value.getCommit.return_value = commit
+
+    view = view_class(app, commit.key)
+    rows = [widget.render((100,)).decoded_text[0].rstrip()
+            for widget in view.listbox.body if isinstance(widget, comment_class)]
+    assert [row.lstrip() for row in rows] == [
+        'Alice: First thread',
+        'Carol: First reply to Alice',
+        'Eve: Second reply to Alice',
+        'Bob: Second thread',
+        'Dan: Reply with missing parent',
+        'Frank: Reply to a different line',
+        'Grace: Thread on line two',
+    ]
+    start = len(rows[0]) - len(rows[0].lstrip())
+    assert [len(row) - len(row.lstrip()) - start for row in rows] == [0, 2, 2, 0, 0, 0, 0]
+
+
 def test_reply_starting_with_fenced_code_keeps_header_and_border(app):
     widget = build_comment_widget(app, {
         'author': 'Alice', 'created': datetime.datetime(2026, 7, 7, 12, 13),
-        'is_own': True, 'in_reply_to': 123, 'body': '```python\nprint(1)\n```',
+        'is_own': True, 'indent_reply': True, 'body': '```python\nprint(1)\n```',
     })
     canvas = widget.render((40,))
     assert [row.rstrip() for row in canvas.text] == [
