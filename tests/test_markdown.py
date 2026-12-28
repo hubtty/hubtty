@@ -14,7 +14,6 @@
 
 """Tests for the markdown renderer and related helpers."""
 
-from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -27,19 +26,12 @@ from hubtty.markdown import Renderer
 from hubtty import mywid
 from hubtty.view.diff import DiffCommitEntry, build_comment_widget
 from hubtty.view.pull_request import PrDescriptionBox, PullRequestMessageBox
+from tests.pr_widgets import mock_app as _mock_app, pr_message as _pr_message
 
 
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
-
-def _mock_app(syntax_highlighting=True):
-    app = Mock()
-    app.openURL = Mock()
-    app.config.syntax_highlighting = syntax_highlighting
-    app.config.max_highlight_size = 512 * 1024
-    app.config.commentlinks = []
-    return app
 
 
 def _flatten(markup):
@@ -69,18 +61,6 @@ def _find_attr(markup, attr):
     return results
 
 
-def _pr_message(app, body, *, draft=True, comments=()):
-    app.time.return_value = datetime(2025, 1, 1)
-    app.isOwnAccount.return_value = False
-    pr_view = SimpleNamespace(app=app, md=Renderer(app), last_commit_key=1,
-                              repository_name='owner/repo')
-    message = SimpleNamespace(message=body, author_name='Reviewer',
-                              created=app.time.return_value,
-                              author=SimpleNamespace(email=None),
-                              draft=draft, pending=False, comments=comments)
-    return PullRequestMessageBox(pr_view, None, message)
-
-
 @pytest.fixture(params=['pr_message', 'diff_comment'])
 def comment_layout(request):
     return request.param
@@ -101,50 +81,6 @@ def comment_widget(comment_layout):
     return build
 
 
-@pytest.mark.parametrize('language', ['', 'python'])
-def test_pr_message_keyboard_skips_code_blocks_and_blank_separator(language):
-    app = _mock_app()
-    url = 'https://example.invalid'
-    body = (f'```{language}\nprint(1)\n```\n\n'
-            f'```{language}\nprint(2)\n```\n\n[Prose]({url})')
-    widget = _pr_message(app, body, draft=False)
-    widget.reply = Mock()
-    size = (80,)
-    fence = f'```{language}'.encode()
-    assert [row.rstrip() for row in widget.render(size).text][1:8] == [
-        fence, b'print(1)', b'```', b'', fence, b'print(2)', b'```',
-    ]
-    assert widget.move_cursor_to_coords(size, 0, 0)
-
-    widget.keypress(size, 'down')
-    widget.render(size, focus=True)
-    widget.keypress(size, 'enter')
-    app.openURL.assert_called_once_with(url)
-    widget.reply.assert_not_called()
-
-    widget.keypress(size, 'up')
-    widget.render(size, focus=True)
-    widget.keypress(size, 'enter')
-    widget.reply.assert_called_once_with()
-
-
-def test_pr_message_keyboard_skips_prose_after_code_block():
-    app = _mock_app()
-    message = _pr_message(app, '```python\nprint(1)\n```\n\nPlain prose', draft=False)
-    message.reply = Mock()
-    activated = Mock()
-    next_row = urwid.Button('Next row', on_press=activated)
-    pile = urwid.Pile([message, next_row])
-    size = (80,)
-    assert message.move_cursor_to_coords(size, 0, 0)
-
-    pile.keypress(size, 'down')
-    assert pile.focus is next_row
-    pile.keypress(size, 'enter')
-    activated.assert_called_once_with(next_row)
-    message.reply.assert_not_called()
-
-
 def test_pr_message_keeps_inline_comment_location_with_plain_prose():
     comment = SimpleNamespace(file=SimpleNamespace(path='example.py'),
                               original_commit_id='0123456789', original_line=10,
@@ -161,16 +97,19 @@ def test_diff_comment_with_only_prose_keeps_single_text_widget():
     assert widget.render((40,)).text[0].rstrip() == b'  Reviewer: prose'
 
 
-def test_diff_comment_keeps_blank_line_between_fences():
-    body = '```\nfirst\n```\n\n```\nsecond\n```'
-    widget = build_comment_widget(_mock_app(), {'author': 'Reviewer', 'body': body})
-    canvas = widget.render((40,))
-    assert [row.rstrip() for row in canvas.text] == [
-        b'  Reviewer:', b'  ```', b'  first', b'  ```', b'', b'  ```', b'  second', b'  ```',
+@pytest.mark.parametrize('language', ['', 'python'])
+def test_comment_keeps_blank_line_between_fences(comment_widget, comment_indent, language):
+    fence = f'```{language}'
+    body = f'{fence}\nfirst\n```\n\n{fence}\nsecond\n```'
+    canvas = comment_widget(_mock_app(), body).render((40,))
+    assert [row[comment_indent:].rstrip() for row in canvas.text[1:]] == [
+        fence.encode(), b'first', b'```', b'', fence.encode(), b'second', b'```',
     ]
     rows = list(canvas.content())
-    assert rows[4] == [('comment-border', None, b' '), (None, None, b' '),
-                       ('comment', None, b' ' * 38)]
+    if comment_indent:
+        assert canvas.text[0].rstrip() == b'  Reviewer:'
+        assert rows[4] == [('comment-border', None, b' '), (None, None, b' '),
+                           ('comment', None, b' ' * 38)]
     assert rows[3][-1][0] == rows[5][-1][0] == 'md-blockcode'
 
 
