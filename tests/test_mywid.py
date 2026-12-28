@@ -163,11 +163,8 @@ class TestOverlayPackHeightSizing:
     renders at, so width-sensitive content (e.g. a wrapping/growing
     text box) could be measured and rendered at different heights.
 
-    This was urwid issue #471, fixed upstream in urwid 4.0.13 (PR
-    #1250). hubtty requires urwid>=4.0.13 (see pyproject.toml) rather
-    than working around it, but these tests guard against that
-    minimum version silently regressing (e.g. an out-of-date lockfile
-    or environment).
+    This was Urwid issue #471, fixed in 4.0.13 by PR #1250.
+    Keep these tests to catch regressions in packed overlay sizing.
     """
 
     def test_does_not_crash(self):

@@ -26,6 +26,8 @@ As compared to the web interface, the main advantages are:
 Installation
 ------------
 
+Hubtty requires Python 3.11 or later.
+
 Source
 ~~~~~~
 

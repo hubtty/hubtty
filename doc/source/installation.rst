@@ -1,6 +1,8 @@
 Installation
 ------------
 
+Hubtty requires Python 3.11 or later.
+
 Source
 ~~~~~~
 

@@ -1046,7 +1046,7 @@ class PullRequestView(urwid.WidgetWrap):
         self._w.contents.append((self.app.header, ('pack', 1)))
         self._w.contents.append((urwid.Divider(), ('pack', 1)))
         self._w.contents.append((self.listbox, ('weight', 1)))
-        self._w.set_focus(2)
+        self._w.focus_position = 2
 
         self.listbox.body.append(self.grid)
         self.listbox.body.append(urwid.Divider())
@@ -1325,9 +1325,9 @@ class PullRequestView(urwid.WidgetWrap):
                 row = (row, widget.options('pack'))
                 widget.contents.insert(i, row)
                 if not widget.selectable():
-                    widget.set_focus(i)
+                    widget.focus_position = i
                 if not self.related_prs.selectable():
-                    self.related_prs.set_focus(widget)
+                    self.related_prs.focus = widget
                 widget_rows[key] = row
             else:
                 row[0].original_widget.original_widget.set_label(title)

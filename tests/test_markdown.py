@@ -61,6 +61,15 @@ def _find_attr(markup, attr):
     return results
 
 
+def _code_attr(attr, comment_indent=0):
+    layers = [attr]
+    if attr != 'md-blockcode':
+        layers.append('md-blockcode')
+    if comment_indent:
+        layers.append('comment')
+    return urwid.LayeredAttr(*layers) if len(layers) > 1 else attr
+
+
 @pytest.fixture(params=['pr_message', 'diff_comment'])
 def comment_layout(request):
     return request.param
@@ -110,7 +119,7 @@ def test_comment_keeps_blank_line_between_fences(comment_widget, comment_indent,
         assert canvas.text[0].rstrip() == b'  Reviewer:'
         assert rows[4] == [('comment-border', None, b' '), (None, None, b' '),
                            ('comment', None, b' ' * 38)]
-    assert rows[3][-1][0] == rows[5][-1][0] == 'md-blockcode'
+    assert rows[3][-1][0] == rows[5][-1][0] == _code_attr('md-blockcode', comment_indent)
 
 
 def test_leading_prose_keeps_header_spacing_before_code(comment_widget, comment_indent):
@@ -138,10 +147,13 @@ def test_code_widget_background_covers_every_content_cell(comment_widget, commen
                    for row in rows)
         rows = [row[2:] for row in rows]
     attrs = {attr for row in rows for attr, _, _ in row}
-    assert attrs == {'md-blockcode', 'syn-comment-on-md-blockcode',
-                     'syn-builtin-on-md-blockcode', 'syn-number-on-md-blockcode'}
-    assert rows[2] == [('md-blockcode', None, b' ' * (width - comment_indent))]
-    assert all(row[-1][0] == 'md-blockcode' for row in rows)
+    assert attrs == {_code_attr(attr, comment_indent) for attr in (
+        'md-blockcode', 'syn-comment-on-md-blockcode', 'syn-builtin-on-md-blockcode',
+        'syn-number-on-md-blockcode',
+    )}
+    background = _code_attr('md-blockcode', comment_indent)
+    assert rows[2] == [(background, None, b' ' * (width - comment_indent))]
+    assert all(row[-1][0] == background for row in rows)
 
 
 @pytest.mark.parametrize('enabled', [True, False], ids=['highlighted', 'plain'])
@@ -178,13 +190,14 @@ def test_code_widget_commentlinks(comment_widget, comment_indent, language, enab
                 plain_line, b'```']
     assert canvas.text[1:] == [(b' ' * comment_indent + row).ljust(40) for row in expected]
     rows = list(canvas.content())[1:]
-    link_attr = 'link-on-md-blockcode'
+    link_attr = _code_attr('link-on-md-blockcode', comment_indent)
     assert sum(attr == link_attr for row in rows
                for attr, _, _ in row) == (2 if linked else 0)
     if linked:
         assert widget.mouse_event((40,), 'mouse press', 1, comment_indent, 2, True)
         focused_rows = list(widget.render((40,), focus=True).content())[1:]
-        assert ('focused-link-on-md-blockcode', None, plain_line) in focused_rows[1]
+        focused_attr = _code_attr('focused-link-on-md-blockcode', comment_indent)
+        assert (focused_attr, None, plain_line) in focused_rows[1]
         assert (link_attr, None, plain_line) in focused_rows[3]
 
 
@@ -204,8 +217,8 @@ def test_code_widget_commentlinks_match_literal_tabs(comment_widget, comment_ind
         b'```python', b'Ticket  link', b'    other', b'print(  x)', b'```',
     ]
     rows = list(canvas.content())
-    assert ('link-on-md-blockcode', None, b'Ticket  link') in rows[2]
-    assert ('syn-builtin-on-md-blockcode', None, b'print') in rows[4]
+    assert (_code_attr('link-on-md-blockcode', comment_indent), None, b'Ticket  link') in rows[2]
+    assert (_code_attr('syn-builtin-on-md-blockcode', comment_indent), None, b'print') in rows[4]
     assert widget.mouse_event((width,), 'mouse press', 1, comment_indent, 2, True)
     assert widget.mouse_event((width,), 'mouse release', 1, comment_indent, 2, True)
     app.openURL.assert_called_once_with(url)
@@ -238,10 +251,10 @@ def test_commit_message_code_widget_background_spacing_and_links():
     assert all(row[0] == (None, None, indent) for row in code_rows)
     assert all(row[-1][0] == 'md-blockcode' for row in code_rows)
     assert all(row[-1][0] is None for row in rows[:4] + rows[9:])
-    assert ('link-on-md-blockcode', None, b'linked in owner/repo') in rows[5]
+    assert (_code_attr('link-on-md-blockcode'), None, b'linked in owner/repo') in rows[5]
     assert widget.mouse_event((width,), 'mouse press', 1, len(indent), 5, True)
     focused_rows = list(widget.render((width,), focus=True).content())
-    assert ('focused-link-on-md-blockcode', None, b'linked in owner/repo') in focused_rows[5]
+    assert (_code_attr('focused-link-on-md-blockcode'), None, b'linked in owner/repo') in focused_rows[5]
     assert widget.mouse_event((width,), 'mouse release', 1, len(indent), 5, True)
     app.openURL.assert_called_once_with('https://example.invalid/owner/repo')
 
@@ -260,8 +273,9 @@ def test_nested_code_stays_inline(body, description):
     else:
         widget = DiffCommitEntry(app, '0123456', 'Subject\n\n' + body)
         widget.expandContract(None)
+    attr = urwid.LayeredAttr('md-blockcode', 'md-blockquote') if body.startswith('>') else 'md-blockcode'
     [code_row] = [row for row in widget.render((40,)).content()
-                  if ('md-blockcode', None, b'nested') in row]
+                  if (attr, None, b'nested') in row]
     assert code_row[-1][0] is None
 
 
@@ -285,14 +299,16 @@ def test_pr_description_code_background_fills_only_grid_cell(intro):
 
     rows = list(canvas.content())
     fence_rows = rows[len(before):len(before) + len(code)]
-    assert ('syn-number-on-md-blockcode', None, b'1') in fence_rows[1]
+    assert (_code_attr('syn-number-on-md-blockcode'), None, b'1') in fence_rows[1]
     for i, row in enumerate(rows):
         attrs = [attr for attr, _, text in row for _ in text]
         if len(before) <= i < len(before) + len(code):
             assert attrs[:start] == [None] * start
             assert attrs[end:] == [None] * (width - end)
             assert attrs[end - 1] == 'md-blockcode'
-            assert all(attr and attr.endswith('md-blockcode') for attr in attrs[start:end])
+            assert all(attr == 'md-blockcode' or
+                       (isinstance(attr, urwid.LayeredAttr) and attr.layers[-1] == 'md-blockcode')
+                       for attr in attrs[start:end])
         else:
             assert attrs == [None] * width
     assert ('md-blockcode', None, b' ' * panel_width) in fence_rows[2]
@@ -350,7 +366,7 @@ def test_pr_description_commentlinks_remain_clickable_in_prose_and_code():
     widget.set_description('Title', 'ticket\n\n```python\nticket\n```', 'owner/repo')
     rows = list(widget.render((80,)).content())
     label = b'linked in owner/repo'
-    for attr in ('link', 'link-on-md-blockcode'):
+    for attr in ('link', _code_attr('link-on-md-blockcode')):
         [index] = [i for i, row in enumerate(rows) if (attr, None, label) in row]
         assert widget.mouse_event((80,), 'mouse press', 1, 0, index, True)
         assert widget.mouse_event((80,), 'mouse release', 1, 0, index, True)
@@ -358,7 +374,7 @@ def test_pr_description_commentlinks_remain_clickable_in_prose_and_code():
     app.openURL.assert_called_with('https://example.invalid/owner/repo')
 
 
-def test_code_widget_preserves_explicit_text_color_and_prose_links(comment_widget):
+def test_code_widget_preserves_explicit_text_color_and_prose_links(comment_widget, comment_indent):
     app = _mock_app()
     app.config.commentlinks = [
         CommentLink({'match': '^color$',
@@ -369,8 +385,9 @@ def test_code_widget_preserves_explicit_text_color_and_prose_links(comment_widge
     ]
     widget = comment_widget(app, '```python\ncolor\n```\n\nticket\n')
     rows = list(widget.render((40,)).content())
-    assert ('link', None, b'colored') in rows[2]
-    assert any(('link', None, b'prose link') in row for row in rows[4:])
+    assert (_code_attr('link', comment_indent), None, b'colored') in rows[2]
+    prose_attr = urwid.LayeredAttr('link', 'comment') if comment_indent else 'link'
+    assert any((prose_attr, None, b'prose link') in row for row in rows[4:])
 
 
 # ---------------------------------------------------------------------------

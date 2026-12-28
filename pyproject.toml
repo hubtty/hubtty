@@ -7,7 +7,7 @@ name = "hubtty"
 dynamic = ["version"]
 description = "Hubtty is a console-based interface to the Github Code Review system."
 readme = "README.rst"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = "Apache-2.0"
 authors = [
     {name = "The hubtty developers", email = "hubtty@mandre.org"}
@@ -21,14 +21,13 @@ classifiers = [
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
 ]
 
 dependencies = [
-    "urwid>=4.0.13",
+    "urwid>=5.4.0",
     "SQLAlchemy>=1.4.0",
     "GitPython>=0.3.7",
     "python-dateutil",

@@ -264,9 +264,9 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
         self.refresh()
         self._w.contents.append((app.header, ('pack', 1)))
         self._w.contents.append((urwid.Divider(),('pack', 1)))
-        self._w.contents.append((urwid.AttrWrap(self.header, 'table-header'), ('pack', 1)))
+        self._w.contents.append((urwid.AttrMap(self.header, 'table-header'), ('pack', 1)))
         self._w.contents.append((self.listbox, ('weight', 1)))
-        self._w.set_focus(3)
+        self._w.focus_position = 3
 
     def interested(self, event):
         if not (isinstance(event, sync.RepositoryAddedEvent)

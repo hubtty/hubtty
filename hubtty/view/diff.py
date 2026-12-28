@@ -581,7 +581,7 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
         self._w.contents.append((self.listbox, ('weight', 1)))
         self.old_focus = 2
         self.draft_comments = []
-        self._w.set_focus(self.old_focus)
+        self._w.focus_position = self.old_focus
         self.handleUndisplayedComments(comment_lists)
         self.app.status.update(title=self.title)
 
