@@ -1,5 +1,34 @@
 # Hubtty changelog
 
+## Release 0.5.0 - 2026/12/28
+
+### Breaking changes
+
+- Require Urwid 4.0.13 or later to prevent crashes when opening a review dialog with a long draft ([#157](https://github.com/hubtty/hubtty/pull/157))
+
+### New features
+
+- View diffs for a range of commits or an entire pull request. Press `D` to choose a range, or set `diff-default: full` to open the full pull request diff with `d` ([#150](https://github.com/hubtty/hubtty/pull/150))
+- Detect generated files and collapse their diffs by default. Press `G` to expand them, and use `generated-files` to add custom patterns ([#146](https://github.com/hubtty/hubtty/pull/146), [#149](https://github.com/hubtty/hubtty/pull/149), [#151](https://github.com/hubtty/hubtty/pull/151))
+- Support GitHub merge queues and show only the merge methods allowed by the repository ([#155](https://github.com/hubtty/hubtty/pull/155))
+- Show and approve GitHub Actions runs awaiting maintainer approval for first-time contributors ([#156](https://github.com/hubtty/hubtty/pull/156))
+- Improve Markdown rendering with tables, collapsible details, task lists, better blockquotes, and syntax-highlighted code blocks ([#152](https://github.com/hubtty/hubtty/pull/152), [#154](https://github.com/hubtty/hubtty/pull/154), [#157](https://github.com/hubtty/hubtty/pull/157), [#160](https://github.com/hubtty/hubtty/pull/160))
+- Make review and merge dialogs more compact and preview draft Markdown when the editor loses focus ([#157](https://github.com/hubtty/hubtty/pull/157))
+- Make inline comments easier to scan with author names and timestamps, and group replies under their parent comments ([#161](https://github.com/hubtty/hubtty/pull/161), [#162](https://github.com/hubtty/hubtty/pull/162))
+- Make the tab marker configurable in both diff layouts. Set `tab-marker: ''` to display tabs as spaces only ([#163](https://github.com/hubtty/hubtty/pull/163))
+
+### Bug fixes
+
+- Fix a diff-view crash when scrolled to the commit summary ([#153](https://github.com/hubtty/hubtty/pull/153))
+- Clear the local reviewed flag when a pull request gains, loses, or replaces commits; keep it on CI-only and metadata-only updates ([#158](https://github.com/hubtty/hubtty/pull/158))
+- Handle merge queue rejections and GitHub rate limits more reliably, and show queued error dialogs one at a time ([#159](https://github.com/hubtty/hubtty/pull/159))
+- Keep keyboard navigation in view when using the arrow keys in a pull request ([#164](https://github.com/hubtty/hubtty/pull/164))
+
+## Release 0.4.2 - 2026/06/28
+
+- Document custom commands, diff syntax highlighting and layout switching, ignored pending checks, and the sync task queue viewer. Remove references to the retired checkout and cherry-pick commands ([#147](https://github.com/hubtty/hubtty/pull/147))
+- Add the Read the Docs v2 configuration ([#148](https://github.com/hubtty/hubtty/pull/148))
+
 ## Release 0.4.1 - 2026/06/21
 
 - Fix publish workflow ([#144](https://github.com/hubtty/hubtty/pull/144))
