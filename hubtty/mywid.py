@@ -13,6 +13,7 @@
 # under the License.
 
 import urwid
+from urwid.text_layout import LayoutSegment, calc_coords
 
 from hubtty import keymap
 from hubtty.view import mouse_scroll_decorator
@@ -40,6 +41,17 @@ GLOBAL_HELP = (
      "Replace previous yank from kill ring (editing)"),
     )
 
+NAVIGATION_TARGET = 'hubtty navigation'
+
+
+def mark_navigation_target(canvas, row, target, last_row=None):
+    # Containers translate the first row without drawing a terminal cursor.
+    canvas = urwid.CompositeCanvas(canvas)
+    row_delta = 0 if last_row is None else last_row - row
+    canvas.coords[NAVIGATION_TARGET] = (0, row, (target, row_delta))
+    return canvas
+
+
 class TextButton(urwid.Button):
     def selectable(self):
         return True
@@ -48,6 +60,12 @@ class TextButton(urwid.Button):
         super().__init__('', on_press=on_press, user_data=user_data)
         self.text = urwid.Text(text)
         self._w = urwid.AttrMap(self.text, None, focus_map=focus_map)
+
+    def render(self, size, focus=False):
+        canvas = super().render(size, focus)
+        if focus:
+            return mark_navigation_target(canvas, 0, self, canvas.rows() - 1)
+        return canvas
 
 class FixedButton(urwid.Button):
     def sizing(self):
@@ -459,7 +477,8 @@ class Searchable:
             self.current_result = 0
 
 class HyperText(urwid.Text):
-    _selectable = True
+    def selectable(self):
+        return bool(self.selectable_items)
 
     def sizing(self):
         """Explicit declare flow sizing due to the custom pack method.
@@ -489,30 +508,21 @@ class HyperText(urwid.Text):
         self.focusItem(len(self.selectable_items)-1)
         return True
 
-    def focusPreviousItem(self):
-        if len(self.selectable_items) == 0:
+    def _move_link_focus(self, direction):
+        if not self.selectable_items:
             return False
         if self.focused_index is None:
-            self.focusItem(self.last_focused_index)
-        item = max(0, self.focused_index-1)
-        if item != self.focused_index:
-            self.focusItem(item)
-            return True
-        return False
-
-    def focusNextItem(self):
-        if len(self.selectable_items) == 0:
-            return False
-        if self.focused_index is None:
-            self.focusItem(self.last_focused_index)
-        item = min(len(self.selectable_items)-1, self.focused_index+1)
-        if item != self.focused_index:
-            self.focusItem(item)
-            return True
-        return False
+            item = min(self.last_focused_index, len(self.selectable_items) - 1)
+        else:
+            item = self.focused_index + direction
+            if not 0 <= item < len(self.selectable_items):
+                return False
+        self.focusItem(item)
+        return True
 
     def focusItem(self, item):
-        self.last_focused_index = self.focused_index
+        if self.focused_index is not None:
+            self.last_focused_index = self.focused_index
         self.focused_index = item
         self.set_text(self._markup)
         self._invalidate()
@@ -522,17 +532,14 @@ class HyperText(urwid.Text):
             self.selectable_items[self.focused_index][0].select()
 
     def keypress(self, size, key):
-        if self._command_map[key] == urwid.CURSOR_UP:
-            if self.focusPreviousItem():
-                return False
-            return key
-        elif self._command_map[key] == urwid.CURSOR_DOWN:
-            if self.focusNextItem():
-                return False
-            return key
-        elif self._command_map[key] == urwid.ACTIVATE:
+        command = self._command_map[key]
+        if command in (urwid.CURSOR_UP, urwid.CURSOR_DOWN):
+            direction = -1 if command == urwid.CURSOR_UP else 1
+            if self._move_link_focus(direction):
+                return None
+        elif command == urwid.ACTIVATE:
             self.select()
-            return False
+            return None
         return key
 
     def getPosAtCoords(self, maxcol, col, row):
@@ -610,8 +617,12 @@ class HyperText(urwid.Text):
         self._markup = markup
         self.selectable_items = []
         super().set_text(self.processLinks(markup))
+        if self.focused_index is not None and self.focused_index >= len(self.selectable_items):
+            self.focused_index = None
 
     def move_cursor_to_coords(self, size, col, row):
+        if not self.selectable():
+            return False
         if self.focused_index is None:
             if row:
                 self.focusLastItem()
@@ -620,9 +631,27 @@ class HyperText(urwid.Text):
         return True
 
     def render(self, size, focus=False):
-        if (not focus) and (self.focused_index is not None):
+        if not focus and self.focused_index is not None:
             self.focusItem(None)
-        return super().render(size, focus)
+        canvas = super().render(size, focus)
+        if focus and self.focused_index is not None:
+            link, start, end = self.selectable_items[self.focused_index]
+            layout = self.get_line_translation(size[0])
+            visible_rows = []
+            for row, line in enumerate(layout):
+                for segment in map(LayoutSegment, line):
+                    if segment.sc <= 0 or segment.offs is None:
+                        continue
+                    segment_end = segment.end if segment.end is not None else segment.offs + 1
+                    if max(start, segment.offs) < min(end, segment_end):
+                        visible_rows.append(row)
+                        break
+            if visible_rows:
+                return mark_navigation_target(canvas, visible_rows[0], link, visible_rows[-1])
+            # Keep a position for links that have no rendered label.
+            _, row = calc_coords(self.get_text()[0], layout, start)
+            return mark_navigation_target(canvas, row, link)
+        return canvas
 
 class CollapsibleSection(urwid.WidgetWrap):
     """An expandable/collapsible section widget.

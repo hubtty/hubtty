@@ -565,13 +565,11 @@ class CommitRow(urwid.WidgetWrap):
                       urwid.Text(('lines-removed', '-%i' % (total_removed,)))])
         table = urwid.Padding(table, width='pack')
 
-        focus_map={'commit-button': 'focused-commit-button'}
+        focus_map = {'commit-button': 'focused-commit-button'}
         self.review_button = ReviewButton(self)
-        buttons = [mywid.FixedButton(('commit-button', "Diff"),
-                                     on_press=self.diff)]
-
-        buttons = [('pack', urwid.AttrMap(b, None, focus_map=focus_map)) for b in buttons]
-        buttons = urwid.Columns(buttons + [urwid.Text('')], dividechars=2)
+        diff_button = mywid.TextButton(['< ', ('commit-button', 'Diff'), ' >'],
+                                       on_press=self.diff, focus_map=focus_map)
+        buttons = urwid.Columns([('pack', diff_button), urwid.Text('')], dividechars=2)
         buttons = urwid.AttrMap(buttons, 'commit-button')
         self.more = urwid.Pile([table, buttons])
         padded_title = urwid.Padding(self.title, width='pack')
@@ -787,10 +785,7 @@ class PullRequestMessageBox(urwid.WidgetWrap):
         widgets.extend(markdown.build_segment_widgets(segments, transform))
         widgets.extend(self._build_inline_comments(message, transform))
 
-        # Rebuild the pile contents.
-        del self.pile.contents[:]
-        for w in widgets:
-            self.pile.contents.append((w, ('pack', None)))
+        self._w = self.pile = urwid.Pile([('pack', w) for w in widgets])
 
 class PrDescriptionBox(urwid.WidgetWrap):
     def __init__(self, app, renderer):
@@ -819,8 +814,112 @@ class PrDescriptionBox(urwid.WidgetWrap):
 
         widgets = [mywid.HyperText(transform(heading))]
         widgets.extend(markdown.build_segment_widgets(segments, transform))
-        self.pile.contents[:] = [(w, self.pile.options('pack')) for w in widgets]
+        self._w = self.pile = urwid.Pile([('pack', w) for w in widgets])
         self._description = description
+
+
+class PullRequestListBox(urwid.ListBox):
+    def _navigation_target(self, size):
+        if self.focus is None:
+            return None
+        canvas = self.focus.render(size[:1], focus=True)
+        marker = canvas.coords.get(mywid.NAVIGATION_TARGET)
+        if marker is not None:
+            _, row, (target, row_delta) = marker
+            return row, row + row_delta, target
+
+    def _save_focus(self):
+        position = self.focus_position
+        widget = self.focus
+        # Urwid's focus path stops at WidgetWrap, outside the Markdown piles.
+        containers = []
+        while widget is not None and not isinstance(widget, mywid.HyperText):
+            if widget.focus is not None:
+                containers.append((widget, widget.focus_position))
+                widget = widget.focus
+            elif isinstance(widget, urwid.WidgetDecoration):
+                widget = widget.original_widget
+            elif isinstance(widget, urwid.WidgetWrap):
+                widget = widget._w
+            else:
+                break
+        hypertext = widget if isinstance(widget, mywid.HyperText) else None
+        if hypertext is not None:
+            index = hypertext.focused_index
+            last_index = hypertext.last_focused_index
+
+        def restore():
+            if self.focus_position != position:
+                self.body.set_focus(position)
+            for container, old_position in containers:
+                container.focus_position = old_position
+            if hypertext is not None:
+                if hypertext.focused_index != index:
+                    hypertext.focusItem(index)
+                hypertext.last_focused_index = last_index
+
+        return restore
+
+    def _target_offset(self, size, position, offset):
+        # Locate the new focus widget relative to the viewport before Urwid scrolled.
+        new_position = self.focus_position
+        start, end = sorted((position, new_position))
+        distance = sum(self.body[i].rows(size[:1]) for i in range(start, end))
+        return offset + distance if new_position >= position else offset - distance
+
+    def _activate(self, size, key, offset):
+        target = self._navigation_target(size)
+        if target is not None:
+            first, last, _ = target
+            if offset + last < 0 or offset + first >= size[1]:
+                return None
+        return super().keypress(size, key)
+
+    def _move(self, size, key, direction, middle):
+        offset, _, position, rows, _ = middle
+        before = self._navigation_target(size)
+        restore_focus = self._save_focus()
+        height = size[1]
+        while True:
+            result = super().keypress(size, key)
+            target = self._navigation_target(size)
+            if target is None or (before is not None and before[2] is target[2]):
+                return result  # Keep Urwid's scroll when it found no new target.
+
+            new_offset = self._target_offset(size, position, offset)
+            first, last, _ = target
+            first += new_offset
+            last += new_offset
+            if (direction > 0 and last < 0) or (direction < 0 and first >= height):
+                # Skip controls already passed, for example after paging.
+                before = target
+                continue
+            break
+
+        if last >= 0 and first < height:
+            self.shift_focus(size, new_offset)
+        elif last - direction >= 0 and first - direction < height:
+            self.shift_focus(size, new_offset - direction)
+        elif -rows < offset - direction < height:
+            # Keep the old focus while scrolling through intervening text.
+            restore_focus()
+            self.shift_focus(size, offset - direction)
+        elif -self.focus.rows(size[:1], True) < new_offset - direction < height:
+            # The old item would leave the viewport on this step.
+            self.shift_focus(size, new_offset - direction)
+        return result
+
+    def keypress(self, size, key):
+        command = self._command_map[key]
+        if size[1] and command in (keymap.CURSOR_UP, keymap.CURSOR_DOWN, keymap.ACTIVATE):
+            middle, _, _ = self.calculate_visible(size, focus=True)
+            if middle is not None:
+                if command == keymap.ACTIVATE:
+                    return self._activate(size, key, middle[0])
+                direction = -1 if command == keymap.CURSOR_UP else 1
+                return self._move(size, key, direction, middle)
+        return super().keypress(size, key)
+
 
 @mouse_scroll_decorator.ScrollByWheel
 class PullRequestView(urwid.WidgetWrap):
@@ -943,7 +1042,7 @@ class PullRequestView(urwid.WidgetWrap):
         self.results = mywid.HyperText('') # because it scrolls better than a table
         self.grid = urwid.GridFlow([pr_info, self.pr_description, votes, self.results],
                                      cell_width=80, h_sep=2, v_sep=1, align='left')
-        self.listbox = urwid.ListBox(urwid.SimpleFocusListWalker([]))
+        self.listbox = PullRequestListBox(urwid.SimpleFocusListWalker([]))
         self._w.contents.append((self.app.header, ('pack', 1)))
         self._w.contents.append((urwid.Divider(), ('pack', 1)))
         self._w.contents.append((self.listbox, ('weight', 1)))
@@ -958,7 +1057,8 @@ class PullRequestView(urwid.WidgetWrap):
         self.checkGitRepo()
         self.refresh()
         self.listbox.set_focus(0)
-        self.grid.set_focus(1)
+        if self.pr_description.selectable():
+            self.grid.focus_position = 1
 
     def checkGitRepo(self):
         missing_commits = set()
@@ -1201,10 +1301,9 @@ class PullRequestView(urwid.WidgetWrap):
             line.append('\n')
             text.append(line)
 
-        if text:
-            self.results.set_text(text)
-        else:
-            self.results.set_text('')
+        self.results.set_text(text)
+        if self.grid.focus is self.results and not self.results.selectable():
+            self.grid.focus_position = 1 if self.pr_description.selectable() else 0
 
     def _updateDependenciesWidget(self, prs, widget, widget_rows, header):
         if not prs:
