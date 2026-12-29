@@ -183,7 +183,7 @@ def test_diff_wheel_up_over_caret_pinned_draft_scrolls_diff(diff_view):
     view.saveComment.assert_not_called()
 
 
-@pytest.mark.parametrize('leave_with', ['wheel', 'click', 'esc'])
+@pytest.mark.parametrize('leave_with', ['wheel', 'click', 'esc', 'scrollbar'])
 def test_diff_saves_inline_comment_once_when_leaving_editor(diff_view, leave_with):
     view = diff_view
     view.saveComment = Mock(return_value=5)
@@ -218,6 +218,12 @@ def test_diff_saves_inline_comment_once_when_leaving_editor(diff_view, leave_wit
                 break
             assert wheel(view, urwid.MouseButton.WHEEL_DOWN, 1)
             view.render(SIZE, focus=True)
+    elif leave_with == 'scrollbar':
+        col, row = SIZE[0] - 1, SIZE[1] - 1
+        assert view.mouse_event(SIZE, 'mouse press', 1, col, row, True)
+        assert view.mouse_event(SIZE, 'mouse release', 1, col, row, True)
+        lines = view.render(SIZE, focus=True).decoded_text
+        assert 'second.py' in lines[1] and 'new 24' in lines[-1]
     else:
         assert view.keypress(SIZE, 'esc') == 'esc'
 

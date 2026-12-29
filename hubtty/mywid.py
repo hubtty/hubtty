@@ -56,15 +56,96 @@ GLOBAL_HELP = (
 NAVIGATION_TARGET = 'hubtty navigation'
 
 
+class IndexedListWalker(urwid.SimpleFocusListWalker):
+    # The scrollbar can locate rows without walking the body.
+    def position_index(self, position):
+        return position
+
+    def position_at_index(self, index):
+        return index if 0 <= index < len(self) else None
+
+
+class ActivityScrollBar(urwid.ScrollBar):
+    """Keep a fixed gutter and show the thumb briefly after the viewport moves."""
+
+    def __init__(self, widget, app=None, *, scroll_by_focus=True):
+        super().__init__(widget, visible=True, delegate_selectable=True,
+                         scroll_by_focus=scroll_by_focus and isinstance(widget, urwid.ListBox))
+        self.app = app
+        self._last_view = None
+        self._hide_alarm = None
+        self._show_thumb = False
+
+    def content_size(self, size):
+        return (max(0, size[0] - self.scrollbar_width), *size[1:])
+
+    def _hide_thumb(self, loop, data):
+        self._hide_alarm = None
+        self._show_thumb = False
+        self._invalidate()
+
+    def _show_for_movement(self):
+        self._show_thumb = True
+        loop = getattr(self.app, 'loop', None)
+        if loop is not None:
+            if self._hide_alarm is not None:
+                loop.remove_alarm(self._hide_alarm)
+            self._hide_alarm = loop.set_alarm_in(1, self._hide_thumb)
+
+    def _view_position(self, size, focus):
+        widget = self.original_widget
+        if isinstance(widget, urwid.ListBox):
+            middle, top, bottom = widget.calculate_visible(size, focus)
+            if middle is None:
+                return None, False
+            # Include how much of a tall first item is clipped. Compare widgets,
+            # not indexes, so inserting rows above the viewport is not a scroll.
+            first = top.fill[-1].widget if top.fill else middle.focus_widget
+            overflows = bool(top.trim or bottom.trim) or len(widget.ends_visible(size, focus)) < 2
+            return (first, top.trim), overflows
+        overflows = widget.rows_max(size, focus) > size[1]
+        return (widget.get_scrollpos(size, focus) if overflows else 0), overflows
+
+    def render(self, size, focus=False):
+        canvas = super().render(size, focus)
+        if len(size) == 2 and min(size) > 0:
+            position, overflows = self._view_position(self.content_size(size), focus)
+            previous_size, previous_pos = self._last_view or (None, None)
+            self._last_view = (size, position)
+            if overflows:
+                if previous_pos is not None and size == previous_size and position != previous_pos:
+                    self._show_for_movement()
+                if self._show_thumb:
+                    return canvas
+        else:
+            self._last_view = None
+        if canvas.cols():
+            canvas = urwid.CompositeCanvas(canvas)
+            canvas.pad_trim_left_right(0, -self.scrollbar_width)
+            canvas.pad_trim_left_right(0, self.scrollbar_width)
+        return canvas
+
+    def mouse_event(self, size, event, button, col, row, focus):
+        # The gutter stays interactive while the thumb is hidden, but only if it can scroll.
+        content_size = self.content_size(size)
+        if (col >= content_size[0] and button == urwid.MouseButton.LEFT
+                and urwid.util.is_mouse_press(event)
+                and (len(size) == 1 or not self._view_position(content_size, focus)[1])):
+            return False
+        return super().mouse_event(size, event, button, col, row, focus)
+
+
 class ListBoxPile(urwid.Pile):
     """Place fixed headers above a ListBox that fills the remaining rows."""
 
     def listbox_size(self, size, focus):
-        return self.get_rows_sizes(size, focus)[2][-1]
+        list_size = self.get_rows_sizes(size, focus)[2][-1]
+        viewport, _ = self.contents[-1]
+        return viewport.content_size(list_size) if isinstance(viewport, ActivityScrollBar) else list_size
 
     def mouse_event(self, size, event, button, col, row, focus):
         if urwid.util.is_mouse_press(event) and button in (urwid.MouseButton.WHEEL_UP, urwid.MouseButton.WHEEL_DOWN):
-            list_size = self.listbox_size(size, focus)
+            list_size = self.get_rows_sizes(size, focus)[2][-1]
             if row < size[1] - list_size[1]:
                 if not list_size[1]:
                     return False
@@ -304,13 +385,17 @@ class GrowingEditBox(urwid.WidgetWrap):
         self.edit_widget = widget
         self.md = md
         self.min_height = min_height
-        self.box_adapter = urwid.BoxAdapter(_EditListBox([widget], wheel='view'), min_height)
+        # A track gesture cannot scroll the focused editor past its caret.
+        self.box_adapter = urwid.BoxAdapter(
+            ActivityScrollBar(_EditListBox([widget], wheel='view'), app, scroll_by_focus=False),
+            min_height)
         self._edit_attrmap = urwid.AttrMap(self.box_adapter, attr,
                                            focus_map=focus_attr)
         if md is not None:
+            self._preview_key = None
             self.preview_widget = HyperText('')
             self.preview_adapter = urwid.BoxAdapter(
-                urwid.ListBox([self.preview_widget]), min_height)
+                ActivityScrollBar(urwid.ListBox([self.preview_widget], wheel='view'), app), min_height)
             self._preview_attrmap = urwid.AttrMap(self.preview_adapter, attr)
         else:
             self.preview_widget = None
@@ -320,22 +405,25 @@ class GrowingEditBox(urwid.WidgetWrap):
         """Return (box_adapter, content_widget, attrmap) for *focus*.
 
         While focused (or when no markdown renderer was given), the
-        raw editable widget is active. Otherwise, the rendered
-        markdown preview is refreshed and made active instead.
+        raw editable widget is active. Otherwise, the markdown preview
+        is active and refreshed only when its text or caption changes.
         """
         if self.md is not None and not focus:
-            rendered = self.md.render(self.edit_widget.edit_text)
-            caption = self.edit_widget.caption
-            if caption:
-                rendered = [caption] + rendered
-            self.preview_widget.set_text(rendered)
+            text, caption = self.edit_widget.edit_text, self.edit_widget.caption
+            preview_key = (text, caption)
+            if preview_key != self._preview_key:
+                rendered = self.md.render(text)
+                if caption:
+                    rendered = [caption] + rendered
+                self.preview_widget.set_text(rendered)
+                self._preview_key = preview_key
             return (self.preview_adapter, self.preview_widget,
                     self._preview_attrmap)
         return self.box_adapter, self.edit_widget, self._edit_attrmap
 
     def _updateHeight(self, maxcol, focus=False):
         box_adapter, content_widget, attrmap = self._activeContent(focus)
-        natural = content_widget.rows((maxcol,), focus)
+        natural = content_widget.rows(box_adapter.original_widget.content_size((maxcol,)), focus)
         screen_rows = self.app.loop.screen.get_cols_rows()[1]
         max_height = max(self.min_height, screen_rows - GROWING_EDIT_RESERVED_ROWS)
         height = min(max(natural, self.min_height), max_height)
@@ -384,7 +472,8 @@ class ButtonDialog(urwid.WidgetWrap, LineBoxTitlePropertyMixin):
         rows.append(urwid.Divider())
         rows.append(button_columns)
         self.listbox = urwid.ListBox(rows, wheel='view')
-        super().__init__(urwid.LineBox(self.listbox, title))
+        self.viewport = ActivityScrollBar(self.listbox)
+        super().__init__(urwid.LineBox(self.viewport, title))
 
     def mouse_event(self, size, event, button, col, row, focus):
         if urwid.util.is_mouse_press(event) and button in (urwid.MouseButton.WHEEL_UP, urwid.MouseButton.WHEEL_DOWN):
@@ -392,7 +481,7 @@ class ButtonDialog(urwid.WidgetWrap, LineBoxTitlePropertyMixin):
             cols, rows = size[0] - 2, size[1] - 2
             if cols < 1 or rows < 1:
                 return False
-            return self.listbox.mouse_event((cols, rows), event, button,
+            return self.viewport.mouse_event((cols, rows), event, button,
                                             min(max(col - 1, 0), cols - 1),
                                             min(max(row - 1, 0), rows - 1), focus)
         return super().mouse_event(size, event, button, col, row, focus)
