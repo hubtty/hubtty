@@ -67,14 +67,136 @@ class EditLabelsDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
         super().__init__(urwid.LineBox(fill,
                                                              'Set pull request labels'))
 
-class ReviewDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
+class _DialogMessage(urwid.WidgetWrap):
+    """Let the dialog scroll the editor and its unfocused preview."""
+
+    def __init__(self, app, entry):
+        self.entry = entry
+        self.renderer = markdown.Renderer(app)
+        self.preview = mywid.HyperText('')
+        self.preview_text = None
+        self.styled_preview = urwid.AttrMap(self.preview, mywid.EDIT_FIELD_ATTR)
+        super().__init__(mywid.highlightEdit(entry))
+        urwid.connect_signal(entry, 'postchange', self._entryChanged)
+
+    def _entryChanged(self, entry, old_text):
+        self._invalidate()
+
+    def _content(self, focus):
+        if focus:
+            return self._w
+        text = self.entry.edit_text
+        if text != self.preview_text:
+            self.preview.set_text([self.entry.caption, *self.renderer.render(text)])
+            self.preview_text = text
+        return self.styled_preview
+
+    def rows(self, size, focus=False):
+        return self._content(focus).rows(size, focus)
+
+    def render(self, size, focus=False):
+        return self._content(focus).render(size, focus)
+
+
+class _ReviewMergeDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
+    def __init__(self, app, title, rows, buttons):
+        self.app = app
+        body = urwid.Pile(rows, select_navigation=True)
+        viewport = urwid.Scrollable(body, flow=True, page_keys='cursor')
+        footer = urwid.GridFlow([], 1, h_sep=2, v_sep=0, align='left',
+                                select_navigation=True)
+        footer.contents.extend((button, footer.options('pack')) for button in buttons)
+        footer.focus_position = 0
+        self._footer = footer
+        self._compact = urwid.Padding(urwid.Filler(footer, valign='middle'), left=1, right=1)
+        self._layout = urwid.Pile([viewport, ('pack', footer)], select_navigation=True,
+                                  focus_item=viewport if body.selectable() else footer)
+        super().__init__(urwid.LineBox(self._layout, title))
+
+    def _layout_for(self, size):
+        if len(size) == 2:
+            cols, rows = size
+            # If the borders and footer leave no body row, show the actions alone.
+            if rows <= self._footer.rows((max(0, cols - 2),), True) + 2:
+                return self._compact
+        return self._w
+
+    def _hides_focus(self, layout):
+        return layout is self._compact and self._layout.focus is not self._footer
+
+    def render(self, size, focus=False):
+        layout = self._layout_for(size)
+        return urwid.CompositeCanvas(layout.render(size, focus and not self._hides_focus(layout)))
+
+    def get_cursor_coords(self, size):
+        layout = self._layout_for(size)
+        if not self._hides_focus(layout):
+            return layout.get_cursor_coords(size)
+
+    def mouse_event(self, size, event, button, col, row, focus):
+        layout = self._layout_for(size)
+        hidden = self._hides_focus(layout)
+        handled = layout.mouse_event(size, event, button, col, row, focus and not hidden)
+        if hidden and handled and button == 1 and urwid.util.is_mouse_press(event):
+            self._layout.focus = self._footer
+        return handled
+
+    def _focused_editor(self):
+        widget = self._layout.focus
+        while widget is not None:
+            widget = widget.base_widget
+            if isinstance(widget, _DialogMessage):
+                return widget.entry
+            if isinstance(widget, mywid.MyEdit):
+                return widget
+            widget = widget.focus
+
+    def _shortcut_action(self, commands):
+        if keymap.PREV_SCREEN in commands:
+            return 'cancel'
+        return None
+
+    def keypress(self, size, key):
+        layout = self._layout_for(size)
+        hidden = self._hides_focus(layout)
+        pending = self.app.input_buffer if self.app is not None else []
+        action = None
+        if self.app is not None:
+            commands = self.app.config.keymap.getCommands(pending + [key])
+            action = self._shortcut_action(commands)
+        # Otherwise let the normal layout dispatch, so the viewport tracks editing.
+        if not pending and (hidden or action):
+            editor = self._focused_editor()
+            if editor is not None:
+                key = editor.keypress((max(1, size[0] - 2),), key)
+                if key is None:
+                    return None
+        if action:
+            self._emit(action)
+            return None
+        if pending:
+            return key
+        if hidden:
+            command = self._command_map[key]
+            if command in (keymap.NEXT_SELECTABLE, keymap.PREV_SELECTABLE):
+                self._layout.focus = self._footer
+                self._footer.enter_selectable(reverse=command == keymap.PREV_SELECTABLE)
+                return None
+            return key
+        return layout.keypress(size, key)
+
+    def open(self):
+        self.app.popup(self, relative_width=60, min_width=40, height='pack',
+                       shrink_to_fit=True)
+
+
+class ReviewDialog(_ReviewMergeDialog):
     signals = ['merge', 'save', 'cancel']
     def __init__(self, app, commit_key, message=''):
         self.commit_key = commit_key
-        self.app = app
-        save_button = mywid.FixedButton('Save')
-        merge_button = mywid.FixedButton('Save and Merge')
-        cancel_button = mywid.FixedButton('Cancel')
+        save_button = urwid.Button('Save')
+        merge_button = urwid.Button('Save and Merge')
+        cancel_button = urwid.Button('Cancel')
         urwid.connect_signal(save_button, 'click',
             lambda button:self._emit('save'))
         urwid.connect_signal(merge_button, 'click',
@@ -89,22 +211,21 @@ class ReviewDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
             'APPROVE': 'Approve'
         }
         self.button_group = []
-        with self.app.db.getSession() as session:
+        with app.db.getSession() as session:
             commit = session.getCommit(self.commit_key)
             pr = commit.pull_request
             self.can_merge = (commit.pull_request.canMerge() or
                                commit.pull_request.canEnqueue())
-            buttons = [('pack', save_button)]
+            buttons = [save_button]
             if self.can_merge:
-                buttons.append(('pack', merge_button))
-            buttons.append(('pack', cancel_button))
-            buttons = urwid.Columns(buttons, dividechars=2)
+                buttons.append(merge_button)
+            buttons.append(cancel_button)
             if commit == pr.commits[-1]:
                 current = None
                 for approval in pr.approvals:
                     if approval.sha != commit.sha:
                         continue
-                    if self.app.isOwnAccount(approval.reviewer):
+                    if app.isOwnAccount(approval.reviewer):
                         current = approval.state
                         if current == 'APPROVED':
                             current = 'APPROVE'
@@ -134,12 +255,8 @@ class ReviewDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
                     message = m.message
         self.message = mywid.MyEdit("Message: \n", edit_text=message,
                                     multiline=True, ring=app.ring)
-        rows.append(mywid.GrowingEditBox(self.app, self.message,
-                                         md=markdown.Renderer(self.app)))
-        rows.append(urwid.Divider())
-        rows.append(buttons)
-        pile = urwid.Pile(rows)
-        super().__init__(urwid.LineBox(pile, 'Review'))
+        rows.append(_DialogMessage(app, self.message))
+        super().__init__(app, 'Review', rows, buttons)
 
     def getValues(self):
         approval = ''
@@ -149,19 +266,11 @@ class ReviewDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
         message = self.message.edit_text.strip()
         return (approval, message)
 
-    def keypress(self, size, key):
-        if not self.app.input_buffer:
-            key = super().keypress(size, key)
-        keys = self.app.input_buffer + [key]
-        commands = self.app.config.keymap.getCommands(keys)
-        if keymap.PREV_SCREEN in commands:
-            self._emit('cancel')
-            return None
-        if keymap.MERGE_PR in commands and self.can_merge:
-            # Equivalent to "Save and Merge" without leaving the review dialog.
-            self._emit('merge')
-            return None
-        return key
+    def _shortcut_action(self, commands):
+        action = super()._shortcut_action(commands)
+        if action is None and self.can_merge and keymap.MERGE_PR in commands:
+            return 'merge'
+        return action
 
 # Merge methods that create a brand new commit on the base branch,
 # and for which GitHub's merge API honours a custom commit
@@ -170,16 +279,15 @@ class ReviewDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
 # for it.
 MERGE_METHODS_WITH_COMMIT_MESSAGE = ('merge', 'squash')
 
-class MergeDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
+class MergeDialog(_ReviewMergeDialog):
     signals = ['merge', 'cancel']
     def __init__(self, app, pr, title='', message=''):
-        self.app = app
         self.queue_mode = pr.canEnqueue()
         methods = pr.availableMergeMethods()
 
         merge_button_label = 'Add to merge queue' if self.queue_mode else 'Merge'
-        merge_button = mywid.FixedButton(merge_button_label)
-        cancel_button = mywid.FixedButton('Cancel')
+        merge_button = urwid.Button(merge_button_label)
+        cancel_button = urwid.Button('Cancel')
         urwid.connect_signal(merge_button, 'click',
             lambda button:self._emit('merge'))
         urwid.connect_signal(cancel_button, 'click',
@@ -190,9 +298,8 @@ class MergeDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
         buttons = []
         # In queue mode the enqueue API enforces its own method.
         if pr.canEnqueue() or (pr.canMerge() and methods):
-            buttons.append(('pack', merge_button))
-        buttons.append(('pack', cancel_button))
-        buttons = urwid.Columns(buttons, dividechars=2)
+            buttons.append(merge_button)
+        buttons.append(cancel_button)
 
         self.commit_title = None
         self.commit_message = None
@@ -236,13 +343,13 @@ class MergeDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
             self.commit_message = mywid.MyEdit("Commit message (Optional): \n", edit_text=message,
                                         multiline=True, ring=app.ring)
             self._commit_title_field = mywid.highlightEdit(self.commit_title)
-            self._commit_message_field = mywid.GrowingEditBox(
-                self.app, self.commit_message, md=markdown.Renderer(self.app))
+            self._commit_message_field = _DialogMessage(app, self.commit_message)
             self.commit_fields_section = mywid.CollapsibleSection(
                 'Customize commit title/message',
-                urwid.Pile([self._commit_title_field, self._commit_message_field]),
-                expanded=bool(title.strip() or message.strip()))
-            self.commit_fields_pile = urwid.Pile([])
+                urwid.Pile([self._commit_title_field, self._commit_message_field],
+                           select_navigation=True),
+                expanded=bool(title.strip() or message.strip()), select_navigation=True)
+            self.commit_fields_pile = urwid.Pile([], select_navigation=True)
             self._updateCommitFields()
             rows.append(self.commit_fields_pile)
         elif methods:
@@ -258,9 +365,7 @@ class MergeDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
                 '(merge commit, squash, or rebase) for Hubtty to use.'))
             rows.append(urwid.Divider())
 
-        rows.append(buttons)
-        pile = urwid.Pile(rows)
-        super().__init__(urwid.LineBox(pile, 'Merge pull request'))
+        super().__init__(app, 'Merge pull request', rows, buttons)
 
     def _onMethodChange(self, radiobutton, new_state, value):
         if not new_state:
@@ -304,15 +409,6 @@ class MergeDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
         message = message or None
         return (strategy, title, message)
 
-    def keypress(self, size, key):
-        if not self.app.input_buffer:
-            key = super().keypress(size, key)
-        keys = self.app.input_buffer + [key]
-        commands = self.app.config.keymap.getCommands(keys)
-        if keymap.PREV_SCREEN in commands:
-            self._emit('cancel')
-            return None
-        return key
 
 class EditPullRequestDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
     signals = ['save', 'cancel']
@@ -491,9 +587,7 @@ class ReviewButton(mywid.FixedButton):
             lambda button: self.closeReview(upload=True, merge=True))
         urwid.connect_signal(self.dialog, 'cancel',
             lambda button: self.closeReview(upload=False, merge=False))
-        self.pr_view.app.popup(self.dialog,
-                               relative_width=60, min_width=60,
-                               height='pack')
+        self.dialog.open()
 
     def closeReview(self, upload=False, merge=False):
         approval, message = self.dialog.getValues()
@@ -1605,9 +1699,7 @@ class PullRequestView(urwid.WidgetWrap):
                     lambda button: self.app.backScreen())
         urwid.connect_signal(dialog, 'merge', lambda button:
                                  self.doMergePullRequest(dialog))
-        self.app.popup(dialog,
-                       relative_width=60, min_width=60,
-                       height='pack')
+        dialog.open()
 
     def doMergePullRequest(self, dialog):
         pending_merge = None

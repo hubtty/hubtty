@@ -57,9 +57,10 @@ class TextButton(urwid.Button):
     def selectable(self):
         return True
 
-    def __init__(self, text, on_press=None, user_data=None, focus_map='focused'):
+    def __init__(self, text, on_press=None, user_data=None, focus_map='focused', *,
+                 show_cursor=False):
         super().__init__('', on_press=on_press, user_data=user_data)
-        self.text = urwid.Text(text)
+        self.text = urwid.SelectableIcon(text, 0) if show_cursor else urwid.Text(text)
         self._w = urwid.AttrMap(self.text, None, focus_map=focus_map)
 
     def render(self, size, focus=False):
@@ -157,6 +158,7 @@ class MyEdit(urwid.Edit):
             text = self.edit_text[self.edit_pos:]
             self.edit_text = self.edit_text[:self.edit_pos]
             self.ring.kill(text)
+            return None
         return super().keypress(size, key)
 
 EDIT_FIELD_ATTR = 'edit-field'
@@ -665,14 +667,15 @@ class CollapsibleSection(urwid.WidgetWrap):
         'collapsible-title': 'focused-collapsible-title',
     }
 
-    def __init__(self, title, body, expanded=False):
+    def __init__(self, title, body, expanded=False, *, select_navigation=False):
         self.title_text = title
         self.body = body
         self._title_widget = TextButton(
             self._make_label(expanded),
             on_press=self.toggle,
-            focus_map=self._focus_map)
-        self.pile = urwid.Pile([self._title_widget])
+            focus_map=self._focus_map,
+            show_cursor=select_navigation)  # Scrollable follows the focused cursor.
+        self.pile = urwid.Pile([self._title_widget], select_navigation=select_navigation)
         if expanded:
             self.pile.contents.append((self.body, ('pack', None)))
         super().__init__(self.pile)

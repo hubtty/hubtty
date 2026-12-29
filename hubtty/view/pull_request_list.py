@@ -737,9 +737,7 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
             lambda button: self.closeReview(dialog, rows, True, True))
         urwid.connect_signal(dialog, 'cancel',
             lambda button: self.closeReview(dialog, rows, False, False))
-        self.app.popup(dialog,
-                       relative_width=60, min_width=60,
-                       height='pack')
+        dialog.open()
 
     def closeReview(self, dialog, rows, upload, merge):
         approval, message = dialog.getValues()
@@ -788,9 +786,7 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
                     lambda button: self.app.backScreen())
         urwid.connect_signal(dialog, 'merge', lambda button:
                                  self.doMergePullRequest(dialog, pr_key))
-        self.app.popup(dialog,
-                       relative_width=60, min_width=60,
-                       height='pack')
+        dialog.open()
 
     def doMergePullRequest(self, dialog, pr_key):
         pending_merge = None

@@ -741,7 +741,7 @@ class App:
     def popup(self, widget,
               relative_width=50, relative_height=25,
               min_width=20, min_height=8,
-              width=None, height=None):
+              width=None, height=None, *, shrink_to_fit=False):
         self.clearInputBuffer()
         if width is None:
             width = ('relative', relative_width)
@@ -750,7 +750,8 @@ class App:
         overlay = urwid.Overlay(widget, self.frame.body,
                                 'center', width,
                                 'middle', height,
-                                min_width=min_width, min_height=min_height)
+                                min_width=min_width, min_height=min_height,
+                                shrink_to_fit=shrink_to_fit)
         if hasattr(widget, 'title'):
             overlay.title = widget.title
         self.log.debug("Overlaying %s on screen %s", widget, self.frame.body)
