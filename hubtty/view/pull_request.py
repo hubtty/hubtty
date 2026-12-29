@@ -98,7 +98,7 @@ class _DialogMessage(urwid.WidgetWrap):
         return self._content(focus).render(size, focus)
 
 
-class _ReviewMergeDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
+class _PullRequestForm(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
     def __init__(self, app, title, rows, buttons):
         self.app = app
         body = urwid.Pile(rows, select_navigation=True)
@@ -190,7 +190,7 @@ class _ReviewMergeDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
                        shrink_to_fit=True)
 
 
-class ReviewDialog(_ReviewMergeDialog):
+class ReviewDialog(_PullRequestForm):
     signals = ['merge', 'save', 'cancel']
     def __init__(self, app, commit_key, message=''):
         self.commit_key = commit_key
@@ -304,7 +304,7 @@ class _MergeCommitFields(urwid.Collapsible):
         return key
 
 
-class MergeDialog(_ReviewMergeDialog):
+class MergeDialog(_PullRequestForm):
     signals = ['merge', 'cancel']
     def __init__(self, app, pr, title='', message=''):
         self.queue_mode = pr.canEnqueue()
@@ -437,37 +437,30 @@ class MergeDialog(_ReviewMergeDialog):
         return (strategy, title, message)
 
 
-class EditPullRequestDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
+class _SaveCancelPullRequestForm(_PullRequestForm):
     signals = ['save', 'cancel']
+
+    def __init__(self, app, title, rows, action='Save'):
+        save_button = urwid.Button(action, on_press=lambda button: self._emit('save'))
+        cancel_button = urwid.Button('Cancel', on_press=lambda button: self._emit('cancel'))
+        super().__init__(app, title, rows, [save_button, cancel_button])
+
+
+class CloseReopenDialog(_SaveCancelPullRequestForm):
+    def __init__(self, app, state, message=''):
+        action = 'Close pull request' if state == 'closed' else 'Reopen pull request'
+        self.entry = mywid.MyEdit('Message:\n', edit_text=message, multiline=True, ring=app.ring)
+        super().__init__(app, action, [_DialogMessage(app, self.entry)], action=action)
+
+
+class EditPullRequestDialog(_SaveCancelPullRequestForm):
     def __init__(self, app, pr):
-        self.app = app
-        save_button = urwid.Button('Save')
-        cancel_button = urwid.Button('Cancel')
-        urwid.connect_signal(save_button, 'click',
-            lambda button:self._emit('save'))
-        urwid.connect_signal(cancel_button, 'click',
-            lambda button:self._emit('cancel'))
-
-        button_widgets = [('pack', save_button),
-                          ('pack', cancel_button)]
-        button_columns = urwid.Columns(button_widgets, dividechars=2)
-        rows = []
-
-        self.pr_title = mywid.MyEdit(edit_text=pr.title, multiline=False,
-                ring=app.ring)
-        rows.append(urwid.Text("Title:"))
-        rows.append(mywid.highlightEdit(self.pr_title))
-        rows.append(urwid.Divider())
-        self.pr_description = mywid.MyEdit(edit_text=pr.body,
-                multiline=True, ring=app.ring)
-        rows.append(urwid.Text("Description:"))
-        rows.append(mywid.GrowingEditBox(self.app, self.pr_description,
-                                         md=markdown.Renderer(self.app)))
-        rows.append(urwid.Divider())
-        rows.append(button_columns)
-        pile = urwid.Pile(rows)
-        fill = urwid.Filler(pile, valign='top')
-        super().__init__(urwid.LineBox(fill, 'Edit Pull Request'))
+        self.pr_title = mywid.MyEdit('Title:\n', edit_text=pr.title, ring=app.ring)
+        self.pr_description = mywid.MyEdit('Description:\n', edit_text=pr.body,
+                                           multiline=True, ring=app.ring)
+        rows = [mywid.highlightEdit(self.pr_title), urwid.Divider(),
+                _DialogMessage(app, self.pr_description)]
+        super().__init__(app, 'Edit Pull Request', rows)
 
 class InterdiffDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
     signals = ['diff', 'cancel']
@@ -1643,24 +1636,17 @@ class PullRequestView(urwid.WidgetWrap):
                   base_sha=base_sha)
 
     def closePullRequest(self):
-        dialog = mywid.TextEditDialog('Close pull request', 'Message:',
-                                      'Close pull request',
-                                      self.pending_edit_message,
-                                      app=self.app, md=self.md)
-        urwid.connect_signal(dialog, 'cancel', lambda button: self.app.backScreen())
-        urwid.connect_signal(dialog, 'save', lambda button:
-                                 self.doCloseReopenPullRequest(dialog, 'closed'))
-        self.app.popup(dialog)
+        self._closeReopenPullRequest('closed')
 
     def reopenPullRequest(self):
-        dialog = mywid.TextEditDialog('Reopen pull request', 'Message:',
-                                      'Reopen pull request',
-                                      self.pending_edit_message,
-                                      app=self.app, md=self.md)
+        self._closeReopenPullRequest('open')
+
+    def _closeReopenPullRequest(self, state):
+        dialog = CloseReopenDialog(self.app, state, self.pending_edit_message)
         urwid.connect_signal(dialog, 'cancel', lambda button: self.app.backScreen())
         urwid.connect_signal(dialog, 'save', lambda button:
-                                 self.doCloseReopenPullRequest(dialog, 'open'))
-        self.app.popup(dialog)
+                             self.doCloseReopenPullRequest(dialog, state))
+        dialog.open()
 
     def doCloseReopenPullRequest(self, dialog, state):
         pr_key = None
@@ -1683,9 +1669,7 @@ class PullRequestView(urwid.WidgetWrap):
                     lambda button: self.app.backScreen())
         urwid.connect_signal(dialog, 'save', lambda button:
                                  self.doEditPullRequest(dialog))
-        self.app.popup(dialog,
-                       relative_width=50, relative_height=75,
-                       min_width=60, min_height=20)
+        dialog.open()
 
     def doEditPullRequest(self, dialog):
         pr_key = None

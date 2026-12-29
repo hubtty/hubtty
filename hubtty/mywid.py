@@ -297,32 +297,6 @@ class LineEditDialog(ButtonDialog):
             return None
         return key
 
-class TextEditDialog(urwid.WidgetWrap, LineBoxTitlePropertyMixin):
-    signals = ['save', 'cancel']
-    def __init__(self, title, prompt, button, text, ring=None,
-                app=None, md=None):
-        save_button = urwid.Button(button)
-        cancel_button = urwid.Button('Cancel')
-        urwid.connect_signal(save_button, 'click',
-                             lambda button:self._emit('save'))
-        urwid.connect_signal(cancel_button, 'click',
-                             lambda button:self._emit('cancel'))
-        button_widgets = [('pack', save_button),
-                          ('pack', cancel_button)]
-        button_columns = urwid.Columns(button_widgets, dividechars=2)
-        rows = []
-        self.entry = MyEdit(edit_text=text, multiline=True, ring=ring)
-        rows.append(urwid.Text(prompt))
-        if app is not None:
-            rows.append(GrowingEditBox(app, self.entry, md=md))
-        else:
-            rows.append(highlightEdit(self.entry))
-        rows.append(urwid.Divider())
-        rows.append(button_columns)
-        pile = urwid.Pile(rows)
-        fill = urwid.Filler(pile, valign='top')
-        super().__init__(urwid.LineBox(fill, title))
-
 class MessageDialog(ButtonDialog):
     signals = ['close']
     def __init__(self, title, message):

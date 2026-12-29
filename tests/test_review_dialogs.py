@@ -9,7 +9,9 @@ from urwid.testing import ScriptedScreen
 
 from hubtty import keymap, mywid
 from hubtty.app import App, BreadCrumbBar
-from hubtty.view.pull_request import MergeDialog, PullRequestView, ReviewButton, ReviewDialog
+from hubtty.view.pull_request import (
+    CloseReopenDialog, EditPullRequestDialog, MergeDialog, PullRequestView, ReviewButton, ReviewDialog,
+)
 from hubtty.view.pull_request_list import PullRequestListView
 from tests.pr_widgets import mock_app
 
@@ -117,6 +119,99 @@ def test_review_actions_after_paste_and_resize(dialog_app, size, action, tabs, u
 
 def paste(app, text):
     return press(app, *('enter' if char == '\n' else char for char in text))
+
+
+@pytest.mark.parametrize(('size', 'action'), [((80, 10), 'Save'), ((40, 10), 'Cancel'), ((40, 10), 'esc')])
+def test_edit_pull_request_actions_after_resize(dialog_app, size, action):
+    app, session = dialog_app
+    app.loop.unhandled_input = App.unhandledInput.__get__(app)
+    pr = SimpleNamespace(key=1, title='Title', body='Original', pending_edit=False)
+    session.getPullRequest.return_value = pr
+    view = Mock(app=app, pr_key=pr.key)
+    view.doEditPullRequest = PullRequestView.doEditPullRequest.__get__(view)
+    screen = app.frame.body
+    PullRequestView.editPullRequest(view)
+    dialog = app.frame.body.top_w
+    assert isinstance(dialog, EditPullRequestDialog)
+    suffix = '\n' + '\n'.join(f'Line {i:02d}' for i in range(20)) + '\n\n**End of description**'
+
+    with app.loop.screen.start():
+        press(app, 'end', '!', 'tab', 'end')
+        paste(app, suffix)
+        text = resize(app, size)
+        assert '**End of description**' in text
+        assert '< Save >' in text and '< Cancel >' in text
+        assert app.loop.screen.canvases[-1].cursor is not None
+        text = press(app, 'tab')
+        assert 'End of description' in text and '**End of description**' not in text
+        if action == 'esc':
+            press(app, 'esc')
+        else:
+            if action == 'Cancel':
+                press(app, 'tab')
+            press(app, 'enter')
+
+    if action == 'Save':
+        assert (pr.title, pr.body, pr.pending_edit) == ('Title!', 'Original' + suffix, True)
+        app.sync.submitTask.assert_called_once()
+        view.refresh.assert_called_once_with()
+    else:
+        assert (pr.title, pr.body, pr.pending_edit) == ('Title', 'Original', False)
+        app.sync.submitTask.assert_not_called()
+        view.refresh.assert_not_called()
+    assert app.frame.body is screen and screen.focus_position == 1
+    app.backScreen.assert_called_once_with()
+
+
+@pytest.mark.parametrize('entry', ['detail', 'list'])
+@pytest.mark.parametrize('state', ['closed', 'open'])
+@pytest.mark.parametrize('cancel', [False, True], ids=['save', 'cancel'])
+def test_close_reopen_pull_request_actions_after_resize(dialog_app, entry, state, cancel):
+    app, session = dialog_app
+    original_state = 'open' if state == 'closed' else 'closed'
+    pending = 'Prefilled message' if entry == 'detail' else ''
+    pr = SimpleNamespace(key=1, state=original_state, pending_edit=False, pending_edit_message=pending)
+    session.getPullRequest.return_value = pr
+    view_class = PullRequestView if entry == 'detail' else PullRequestListView
+    view = Mock(app=app, pr_key=pr.key, pending_edit_message=pending)
+    view._closeReopenPullRequest = view_class._closeReopenPullRequest.__get__(view)
+    view.doCloseReopenPullRequest = view_class.doCloseReopenPullRequest.__get__(view)
+    view.pr_rows = {pr.key: SimpleNamespace(mark=True, pr_key=pr.key)}
+    screen = app.frame.body
+    if state == 'closed':
+        view_class.closePullRequest(view)
+        action = 'Close pull request'
+    else:
+        view_class.reopenPullRequest(view)
+        action = 'Reopen pull request'
+    dialog = app.frame.body.top_w
+    assert isinstance(dialog, CloseReopenDialog)
+    assert dialog.entry.edit_text == pending
+    suffix = '\n' + '\n'.join(f'Line {i:02d}' for i in range(20)) + '\n\n**End of draft**'
+
+    with app.loop.screen.start():
+        press(app, 'end')
+        paste(app, suffix)
+        text = resize(app, (26, 8))
+        assert '**End of draft**' in text
+        assert f'< {action} >' in text and '< Cancel >' in text
+        assert app.loop.screen.canvases[-1].cursor is not None
+        text = press(app, 'tab')
+        assert 'End of draft' in text and '**End of draft**' not in text
+        if cancel:
+            press(app, 'tab')
+        press(app, 'enter')
+
+    if cancel:
+        assert (pr.state, pr.pending_edit_message, pr.pending_edit) == (original_state, pending, False)
+        app.sync.submitTask.assert_not_called()
+        view.refresh.assert_not_called()
+    else:
+        assert (pr.state, pr.pending_edit_message, pr.pending_edit) == (state, pending + suffix, True)
+        app.sync.submitTask.assert_called_once()
+        view.refresh.assert_called_once_with()
+    assert app.frame.body is screen and screen.focus_position == 1
+    app.backScreen.assert_called_once_with()
 
 
 def test_review_draft_and_escape_on_older_commit(dialog_app):

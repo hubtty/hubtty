@@ -7,7 +7,7 @@ import urwid
 
 from hubtty import mywid
 from hubtty.view.diff import DiffContextButton
-from hubtty.view.pull_request import EditLabelsDialog
+from hubtty.view.pull_request import EditLabelsDialog, _SaveCancelPullRequestForm
 from hubtty.view.repository_list import TopicSelectDialog
 
 
@@ -58,11 +58,11 @@ def test_label_picker_keeps_color_and_click_target(monkeypatch):
 
 
 def test_text_edit_dialog_packs_wide_action_label():
-    dialog = mywid.TextEditDialog('Title', 'Prompt', WIDE_LABEL, '')
+    dialog = _SaveCancelPullRequestForm(None, 'Title', [mywid.MyEdit()], action=WIDE_LABEL)
     save = Mock()
     urwid.connect_signal(dialog, 'save', save)
     size = (24, 8)
-    dialog.keypress(size, 'down')
+    dialog.keypress(size, 'tab')
     canvas = dialog.render(size, focus=True)
     assert f'< {WIDE_LABEL} >' in canvas.decoded_text[canvas.cursor[1]]
     dialog.keypress(size, 'enter')
