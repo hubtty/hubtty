@@ -22,7 +22,6 @@ from hubtty import keymap
 from hubtty import mywid
 from hubtty import sync
 from hubtty.view import pull_request_list as view_pr_list
-from hubtty.view import mouse_scroll_decorator
 
 class TopicSelectDialog(urwid.WidgetWrap):
     signals = ['ok', 'cancel']
@@ -202,7 +201,6 @@ class RepositoryListHeader(urwid.WidgetWrap):
                 (5, urwid.Text('Open'))]
         super().__init__(urwid.Columns(cols))
 
-@mouse_scroll_decorator.ScrollByWheel
 class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
     def getCommands(self):
         return [
@@ -250,7 +248,7 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
                 'repo_path': repo_path}
 
     def __init__(self, app):
-        super().__init__(urwid.Pile([]))
+        super().__init__(mywid.ListBoxPile([]))
         self.log = logging.getLogger('hubtty.view.repository_list')
         self.searchInit()
         self.app = app
@@ -259,7 +257,7 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
         self.repository_rows = {}
         self.topic_rows = {}
         self.open_topics = set()
-        self.listbox = urwid.ListBox(urwid.SimpleFocusListWalker([]))
+        self.listbox = urwid.ListBox(urwid.SimpleFocusListWalker([]), wheel='view')
         self.header = RepositoryListHeader()
         self.refresh()
         self._w.contents.append((app.header, ('pack', 1)))

@@ -17,7 +17,6 @@ from urwid.str_util import is_wide_char
 from urwid.text_layout import LayoutSegment, calc_coords
 
 from hubtty import keymap
-from hubtty.view import mouse_scroll_decorator
 
 GLOBAL_HELP = (
     (keymap.HELP,
@@ -43,6 +42,23 @@ GLOBAL_HELP = (
     )
 
 NAVIGATION_TARGET = 'hubtty navigation'
+
+
+class ListBoxPile(urwid.Pile):
+    """Place fixed headers above a ListBox that fills the remaining rows."""
+
+    def listbox_size(self, size, focus):
+        return self.get_rows_sizes(size, focus)[2][-1]
+
+    def mouse_event(self, size, event, button, col, row, focus):
+        if urwid.util.is_mouse_press(event) and button in (urwid.MouseButton.WHEEL_UP, urwid.MouseButton.WHEEL_DOWN):
+            list_size = self.listbox_size(size, focus)
+            if row < size[1] - list_size[1]:
+                if not list_size[1]:
+                    return False
+                listbox, _ = self.contents[-1]
+                return listbox.mouse_event(list_size, event, button, col, 0, focus)
+        return super().mouse_event(size, event, button, col, row, focus)
 
 
 def mark_navigation_target(canvas, row, target, last_row=None):
@@ -156,6 +172,19 @@ def highlightEdit(widget):
 # roughly right since the box still scrolls internally past its cap.
 GROWING_EDIT_RESERVED_ROWS = 12
 
+
+class _EditListBox(urwid.ListBox):
+    def mouse_event(self, size, event, button, col, row, focus):
+        if (focus and urwid.util.is_mouse_press(event)
+                and button in (urwid.MouseButton.WHEEL_UP, urwid.MouseButton.WHEEL_DOWN)):
+            # Urwid's wheel fallback can report success even when the caret
+            # pins this single-widget viewport. Let the parent scroll instead.
+            before = self.get_scrollpos(size, focus)
+            return (super().mouse_event(size, event, button, col, row, focus)
+                    and self.get_scrollpos(size, focus) != before)
+        return super().mouse_event(size, event, button, col, row, focus)
+
+
 class GrowingEditBox(urwid.WidgetWrap):
     """Wrap a (typically multiline) editable text widget so it grows
     to fit its content, up to a limit based on the terminal's current
@@ -187,7 +216,7 @@ class GrowingEditBox(urwid.WidgetWrap):
         self.edit_widget = widget
         self.md = md
         self.min_height = min_height
-        self.box_adapter = urwid.BoxAdapter(urwid.ListBox([widget]), min_height)
+        self.box_adapter = urwid.BoxAdapter(_EditListBox([widget], wheel='view'), min_height)
         self._edit_attrmap = urwid.AttrMap(self.box_adapter, attr,
                                            focus_map=focus_attr)
         if md is not None:
@@ -250,7 +279,6 @@ class SystemMessage(urwid.WidgetWrap, LineBoxTitlePropertyMixin):
         w = urwid.Filler(urwid.Text(message, align='center'))
         super().__init__(urwid.LineBox(w, 'System Message'))
 
-@mouse_scroll_decorator.ScrollByWheel
 class ButtonDialog(urwid.WidgetWrap, LineBoxTitlePropertyMixin):
     def __init__(self, title, message, entry_prompt=None,
                  entry_text='', buttons=[], ring=None):
@@ -267,8 +295,19 @@ class ButtonDialog(urwid.WidgetWrap, LineBoxTitlePropertyMixin):
             self.entry = None
         rows.append(urwid.Divider())
         rows.append(button_columns)
-        listbox = urwid.ListBox(rows)
-        super().__init__(urwid.LineBox(listbox, title))
+        self.listbox = urwid.ListBox(rows, wheel='view')
+        super().__init__(urwid.LineBox(self.listbox, title))
+
+    def mouse_event(self, size, event, button, col, row, focus):
+        if urwid.util.is_mouse_press(event) and button in (urwid.MouseButton.WHEEL_UP, urwid.MouseButton.WHEEL_DOWN):
+            # The LineBox border occupies one cell on each side of the list.
+            cols, rows = size[0] - 2, size[1] - 2
+            if cols < 1 or rows < 1:
+                return False
+            return self.listbox.mouse_event((cols, rows), event, button,
+                                            min(max(col - 1, 0), cols - 1),
+                                            min(max(row - 1, 0), rows - 1), focus)
+        return super().mouse_event(size, event, button, col, row, focus)
 
 class LineEditDialog(ButtonDialog):
     signals = ['save', 'cancel']

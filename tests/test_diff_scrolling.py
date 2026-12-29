@@ -1,0 +1,168 @@
+# Copyright The Hubtty Authors.
+
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
+
+import pytest
+import urwid
+from urwid.testing import ScriptedScreen
+
+from hubtty import gitrepo, keymap, mywid
+from hubtty.view.diff import BaseDiffCommentEdit, BaseDiffLine, BaseFileHeader
+from hubtty.view.side_diff import SideDiffView
+from hubtty.view.unified_diff import UnifiedDiffView
+from tests.pr_widgets import mock_app
+
+
+SIZE = (80, 13)
+
+
+@pytest.fixture(params=[SideDiffView, UnifiedDiffView], ids=['side', 'unified'])
+def diff_view(request, monkeypatch, tmp_path):
+    app = mock_app()
+    app.config.git_root = str(tmp_path)
+    app.config.hide_generated_files = False
+    app.config.generated_files = []
+    app.config.keymap = keymap.KeyMap({})
+    app.config.reviewkeys = {}
+    app.header = urwid.Text('Diff')
+    app.input_buffer = []
+    app.ring = mywid.KillRing()
+    app.loop.screen = ScriptedScreen(size=SIZE)
+
+    diffs, files = [], []
+    for key, name in enumerate(('first.py', 'second.py'), 1):
+        chunk = gitrepo.DiffChangedChunk()
+        chunk.lines = [((n, '-', f'old {n}'), (n, '+', f'new {n}')) for n in range(1, 25)]
+        diff = gitrepo.DiffFile()
+        diff.oldname = diff.newname = name
+        diff.chunks.append(chunk)
+        diffs.append(diff)
+        files.append(SimpleNamespace(key=key, path=name, old_path=None,
+                                     draft_comments=[], current_comments=[]))
+
+    repo = Mock()
+    repo.diff.return_value = diffs
+    monkeypatch.setattr(gitrepo, 'get_repo', lambda *_: repo)
+    pr = SimpleNamespace(key=1, repository=SimpleNamespace(name='owner/repo'))
+    commit = SimpleNamespace(key=1, sha='abcdef1', parent='abcdef0', message='Change',
+                             pull_request=pr, files=files)
+    pr.commits = [commit]
+    app.db.getSession.return_value = MagicMock()
+    app.db.getSession.return_value.__enter__.return_value.getCommit.return_value = commit
+    return request.param(app, commit.key)
+
+
+def wheel(view, button, row):
+    return view.mouse_event(SIZE, 'mouse press', button, 20, row, True)
+
+
+def test_diff_wheel_scrolls_from_body_and_header_and_updates_reminder(diff_view):
+    view = diff_view
+    view.keypress = Mock(side_effect=AssertionError('Wheel input must not dispatch key commands'))
+    view.app.input_buffer = ['pending']
+    view.render(SIZE, focus=True)
+    assert not wheel(view, urwid.MouseButton.WHEEL_UP, 3)
+
+    names = []
+    for notch in range(len(view.listbox.body) + SIZE[1]):
+        row = 3 if notch % 2 else 1  # Alternate between the diff and the sticky filename.
+        if not wheel(view, urwid.MouseButton.WHEEL_DOWN, row):
+            break
+        canvas = view.render(SIZE, focus=True)
+        names.append(canvas.decoded_text[1])
+        if 'second.py' in canvas.decoded_text[2]:
+            assert 'second.py' in names[-1]
+    else:
+        pytest.fail('Wheel never reached the end of the diff')
+
+    assert any('first.py' in name for name in names)
+    assert 'second.py' in names[-1]
+    assert 'new 24' in canvas.decoded_text[-1]
+    assert not wheel(view, urwid.MouseButton.WHEEL_DOWN, 1)
+    for _ in range(len(view.listbox.body) + SIZE[1]):
+        if not wheel(view, urwid.MouseButton.WHEEL_UP, 1):
+            break
+        view.render(SIZE, focus=True)
+    else:
+        pytest.fail('Wheel never returned to the top of the diff')
+    assert 'second.py' not in view.render(SIZE, focus=True).decoded_text[1]
+    assert view.app.input_buffer == ['pending']
+    view.keypress.assert_not_called()
+
+
+def test_diff_wheel_up_over_caret_pinned_draft_scrolls_diff(diff_view):
+    view = diff_view
+    view.saveComment = Mock(return_value=5)
+    view.listbox.focus_position = next(
+        i for i, widget in enumerate(view.listbox.body)
+        if isinstance(widget, BaseDiffLine) and widget.context.new_ln == 6
+        and getattr(widget, 'oldnew', gitrepo.NEW) == gitrepo.NEW
+    )
+    view.onSelect(None)
+    editor = view.listbox.focus
+    assert isinstance(editor, BaseDiffCommentEdit)
+    entry = editor.new if isinstance(view, SideDiffView) else editor.comment
+    entry.edit_text = '\n'.join(f'Draft line {n:02}' for n in range(1, 21))
+    entry.edit_pos = len(entry.edit_text)
+    view.listbox.set_focus_valign('middle')
+    canvas = view.render(SIZE, focus=True)
+    x, y = canvas.cursor
+    if isinstance(view, SideDiffView):
+        assert x >= SIZE[0] // 2
+    assert 'Draft line 20' in canvas.decoded_text[y]
+    assert not any('Draft line 01' in row for row in canvas.decoded_text)
+    before = view.listbox.get_scrollpos(focus=True)
+    assert before > 0
+
+    assert view.mouse_event(SIZE, 'mouse press', urwid.MouseButton.WHEEL_UP, x, y, True)
+    view.render(SIZE, focus=True)
+    assert view.listbox.get_scrollpos(focus=True) == before - 1
+    assert view.listbox.focus is editor
+    assert entry.edit_pos == len(entry.edit_text)
+    view.saveComment.assert_not_called()
+
+
+@pytest.mark.parametrize('leave_with', ['wheel', 'click', 'esc'])
+def test_diff_saves_inline_comment_once_when_leaving_editor(diff_view, leave_with):
+    view = diff_view
+    view.saveComment = Mock(return_value=5)
+    position = next(i for i, widget in enumerate(view.listbox.body)
+                    if isinstance(widget, BaseFileHeader) and
+                    getattr(widget, 'oldnew', gitrepo.NEW) == gitrepo.NEW)
+    view.listbox.focus_position = position
+    view.onSelect(None)
+    editor = view.listbox.focus
+    assert isinstance(editor, BaseDiffCommentEdit)
+    entry = editor.new if isinstance(view, SideDiffView) else editor.comment
+    entry.edit_text = 'Draft text'
+    entry.edit_pos = len(entry.edit_text)
+
+    canvas = view.render(SIZE, focus=True)
+    assert canvas.cursor is not None
+    # A wheel notch over the editor scrolls the viewport without moving its cursor.
+    assert view.mouse_event(SIZE, 'mouse press', urwid.MouseButton.WHEEL_DOWN, *canvas.cursor, True)
+    view.render(SIZE, focus=True)
+    assert view.listbox.focus is editor
+    assert entry.edit_pos == len('Draft text')
+    view.saveComment.assert_not_called()
+
+    if leave_with == 'click':
+        canvas = view.render(SIZE, focus=True)
+        row = next(i for i, text in enumerate(canvas.decoded_text) if 'old 1' in text)
+        view.mouse_event(SIZE, 'mouse press', 1, 20, row, True)
+        view.mouse_event(SIZE, 'mouse release', 1, 20, row, True)
+    elif leave_with == 'wheel':
+        for _ in range(len(view.listbox.body)):
+            if view.listbox.focus is not editor:
+                break
+            assert wheel(view, urwid.MouseButton.WHEEL_DOWN, 1)
+            view.render(SIZE, focus=True)
+    else:
+        assert view.keypress(SIZE, 'esc') == 'esc'
+
+    view.saveComment.assert_called_once_with(editor.context, 'Draft text', new=True)
+    if leave_with != 'esc':
+        assert view.listbox.focus is not editor
+        wheel(view, urwid.MouseButton.WHEEL_DOWN, 1)
+        view.saveComment.assert_called_once()

@@ -25,7 +25,6 @@ from hubtty import markdown
 from hubtty import mywid
 from hubtty import sync
 from hubtty.generated import GeneratedFileFilter
-from hubtty.view import mouse_scroll_decorator
 
 
 def apply_commentlinks(app, markup, context):
@@ -241,7 +240,6 @@ class DiffCommitEntry(urwid.WidgetWrap):
             self.expanded = True
 
 
-@mouse_scroll_decorator.ScrollByWheel
 class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
     def getCommands(self):
         return [
@@ -287,7 +285,7 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
 
     def __init__(self, app, new_commit_key, old_commit_key=None,
                  base_sha=None):
-        super().__init__(urwid.Pile([]))
+        super().__init__(mywid.ListBoxPile([]))
         self.log = logging.getLogger('hubtty.view.diff')
         self.app = app
         self.old_commit_key = old_commit_key
@@ -577,7 +575,7 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
                 else:
                     lines += self.makeLines(diff, chunk.lines, comment_lists)
         listwalker = urwid.SimpleFocusListWalker(lines)
-        self.listbox = urwid.ListBox(listwalker)
+        self.listbox = urwid.ListBox(listwalker, wheel='view')
         self._w.contents.append((self.listbox, ('weight', 1)))
         self.old_focus = 2
         self.draft_comments = []
@@ -690,25 +688,28 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
         #TODO
         pass
 
-    def getContextAtTop(self, size):
-        middle, top, bottom = self.listbox.calculate_visible(size, True)
+    def getContextAtTop(self, size, focus=True):
+        middle, top, _ = self.listbox.calculate_visible(size, focus)
         if top and top[1]:
-            (widget, pos, rows) = top[1][-1]
+            _, pos, _ = top[1][-1]
         elif middle:
             pos = middle[2]
         else:
             return None
-        # Make sure the first header shows up as soon as it scrolls up
-        if pos > 1:
-            pos -= 1
-        context = None
         while pos >= 0:
             item = self.listbox.body[pos]
             if hasattr(item, 'context'):
-                context = item.context
-                break
+                return item.context
             pos -= 1
-        return context
+
+    def _afterInput(self, list_size, old_focus, *, closing=False, focus=True):
+        if isinstance(old_focus, BaseDiffCommentEdit) and (closing or old_focus is not self.listbox.focus):
+            self.cleanupEdit(old_focus)
+        context = self.getContextAtTop(list_size, focus) if list_size[1] else None
+        if context:
+            self.file_reminder.set(context.old_fn, context.new_fn)
+        else:
+            self.file_reminder.set('', '')
 
     def keypress(self, size, key):
         if self.searchKeypress(size, key):
@@ -717,20 +718,10 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
         old_focus = self.listbox.focus
         if not self.app.input_buffer:
             key = super().keypress(size, key)
-        new_focus = self.listbox.focus
         keys = self.app.input_buffer + [key]
         commands = self.app.config.keymap.getCommands(keys)
-
-        context = self.getContextAtTop(size)
-        if context:
-            self.file_reminder.set(context.old_fn,
-                                   context.new_fn)
-        else:
-            self.file_reminder.set('', '')
-
-        if (isinstance(old_focus, BaseDiffCommentEdit) and
-            (old_focus != new_focus or (keymap.PREV_SCREEN in commands))):
-            self.cleanupEdit(old_focus)
+        self._afterInput(self._w.listbox_size(size, True), old_focus,
+                         closing=keymap.PREV_SCREEN in commands)
         if keymap.NEXT_COMMIT in commands:
             if not self._multi_commit:
                 self.moveCommit(1)
@@ -763,11 +754,9 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
 
     def mouse_event(self, size, event, button, x, y, focus):
         old_focus = self.listbox.focus
-        r = super().mouse_event(size, event, button, x, y, focus)
-        new_focus = self.listbox.focus
-        if old_focus != new_focus and isinstance(old_focus, BaseDiffCommentEdit):
-            self.cleanupEdit(old_focus)
-        return r
+        handled = super().mouse_event(size, event, button, x, y, focus)
+        self._afterInput(self._w.listbox_size(size, focus), old_focus, focus=focus)
+        return handled
 
     def makeCommentEdit(self, edit):
         raise NotImplementedError
