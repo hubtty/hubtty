@@ -21,6 +21,7 @@ import textwrap
 from functools import partial
 
 import urwid
+from urwid.widget.table import TableColumn, TableLayout
 
 from hubtty import gitrepo
 from hubtty import keymap
@@ -633,7 +634,20 @@ class CommitRow(urwid.WidgetWrap):
         self.commit_sha = commit.sha
         self.can_merge = commit.pull_request.canMerge()
         self.title = mywid.TextButton('', on_press = self.expandContract)
-        table = mywid.Table(columns=3)
+        layout = TableLayout([
+            TableColumn(wrap='ellipsis', priority=1),
+            TableColumn(align='right', min_width='pack'),
+            TableColumn(align='right', min_width='pack'),
+        ], dividechars=2)
+        file_rows = []
+
+        def add_file_row(label, added, removed):
+            file_rows.append(layout.row([
+                label,
+                [('lines-added', f'+{added}'), ','],
+                ('lines-removed', f'-{removed}'),
+            ], selectable=False))
+
         total_added = 0
         total_removed = 0
         generated_count = 0
@@ -660,23 +674,12 @@ class CommitRow(urwid.WidgetWrap):
                 generated_added += added
                 generated_removed += removed
                 continue
-            table.addRow([urwid.Text(('filename', rfile.display_path), wrap='clip'),
-                          urwid.Text([('lines-added', '+%i' % (added,)), ', '],
-                                     align=urwid.RIGHT),
-                          urwid.Text(('lines-removed', '-%i' % (removed,)))])
+            add_file_row(('filename', rfile.display_path), added, removed)
         if generated_count:
             label = '%i generated file%s' % (
                 generated_count, 's' if generated_count != 1 else '')
-            table.addRow([
-                urwid.Text(('generated-filename', label), wrap='clip'),
-                urwid.Text([('lines-added', '+%i' % (generated_added,)), ', '],
-                           align=urwid.RIGHT),
-                urwid.Text(('lines-removed', '-%i' % (generated_removed,)))])
-        table.addRow([urwid.Text(''),
-                      urwid.Text([('lines-added', '+%i' % (total_added,)), ', '],
-                                 align=urwid.RIGHT),
-                      urwid.Text(('lines-removed', '-%i' % (total_removed,)))])
-        table = urwid.Padding(table, width='pack')
+            add_file_row(('generated-filename', label), generated_added, generated_removed)
+        add_file_row('', total_added, total_removed)
 
         focus_map = {'commit-button': 'focused-commit-button'}
         self.review_button = ReviewButton(self)
@@ -684,7 +687,7 @@ class CommitRow(urwid.WidgetWrap):
                                        on_press=self.diff, focus_map=focus_map)
         buttons = urwid.Columns([('pack', diff_button), urwid.Text('')], dividechars=2)
         buttons = urwid.AttrMap(buttons, 'commit-button')
-        self.more = urwid.Pile([table, buttons])
+        self.more = urwid.Pile([*file_rows, buttons])
         padded_title = urwid.Padding(self.title, width='pack')
         self.pile = urwid.Pile([padded_title])
         self._w = urwid.AttrMap(self.pile, None, focus_map=self.commit_focus_map)
