@@ -168,7 +168,7 @@ def test_review_kill_yank_and_repeated_yank_pop_are_individual_edits(dialog_app)
     editor = dialog.message
     other_editor = mywid.MyEdit(edit_text='elsewhere', edit_pos=0, ring=app.ring)
     other_editor.keypress((40,), 'ctrl k')
-    assert not other_editor.undo()
+    assert other_editor.edit_text == ''
 
     with app.loop.screen.start():
         press(app, 'down', 'down', 'down', 'end', 'left', 'ctrl k')
@@ -187,6 +187,32 @@ def test_review_kill_yank_and_repeated_yank_pop_are_individual_edits(dialog_app)
         assert editor.edit_text == 'abc tail'
         press(app, 'meta U', 'meta U', 'meta U')
         assert editor.edit_text == 'abc !'
+
+    assert other_editor.edit_text == ''
+    assert other_editor.keypress((40,), 'meta u') is None
+    assert other_editor.edit_text == 'elsewhere'
+    assert editor.edit_text == 'abc !'
+
+
+def test_line_edit_dialog_undo_redo_and_submit(dialog_app):
+    app, _ = dialog_app
+    dialog = mywid.LineEditDialog(app, 'Edit', 'Update the value', 'Value: ',
+                                  entry_text='before', ring=app.ring)
+    save = Mock()
+    urwid.connect_signal(dialog, 'save', save)
+    app.popup(dialog)
+
+    with app.loop.screen.start():
+        press(app, 'end', 'shift home', *'after')
+        assert dialog.entry.edit_text == 'after'
+        press(app, 'ctrl z')
+        assert dialog.entry.edit_text == 'before'
+        press(app, 'ctrl r')
+        assert dialog.entry.edit_text == 'after'
+        save.assert_not_called()
+        press(app, 'enter')
+
+    save.assert_called_once()
 
 
 def paste(app, text):

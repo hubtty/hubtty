@@ -253,8 +253,7 @@ class ReviewDialog(_PullRequestForm):
                 else:
                     message = m.message
         self.message = mywid.MyEdit("Message: \n", edit_text=message,
-                                    multiline=True, ring=app.ring, undo_limit=100,
-                                    allow_select=True, select_attr='edit-selection')
+                                    multiline=True, ring=app.ring)
         rows.append(_DialogMessage(app, self.message))
         super().__init__(app, 'Review', rows, buttons)
 

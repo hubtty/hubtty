@@ -26,6 +26,8 @@ def diff_view(request, monkeypatch, tmp_path):
     app.config.hide_generated_files = False
     app.config.generated_files = []
     app.config.keymap = keymap.KeyMap({})
+    monkeypatch.setattr(urwid.command_map, '_command', urwid.command_map._command.copy())
+    app.config.keymap.updateCommandMap()
     app.config.reviewkeys = {}
     app.header = urwid.Text('Diff')
     app.input_buffer = []
@@ -85,6 +87,30 @@ def test_ctrl_z_suspends_without_ending_diff_search(diff_view, suspend_loop):
     suspend_loop.process_input(['2'])
     assert view.search == 'new 2'
     assert 0 < len(view.results) < len(results)
+
+
+def focus_first_new_line(view):
+    view.listbox.focus_position = next(
+        i for i, widget in enumerate(view.listbox.body)
+        if isinstance(widget, BaseDiffLine) and widget.context.new_ln == 1
+        and getattr(widget, 'oldnew', gitrepo.NEW) == gitrepo.NEW
+    )
+
+
+def test_ctrl_z_undoes_in_a_focused_diff_editor_without_suspending(diff_view, suspend_loop):
+    view = diff_view
+    focus_first_new_line(view)
+    suspend_loop.process_input(['enter', *'draft', 'ctrl s'])
+    editor = view.listbox.focus
+    assert isinstance(editor, BaseDiffCommentEdit)
+    entry = editor.new if isinstance(view, SideDiffView) else editor.comment
+    assert entry.edit_text == 'draft'
+    assert view.search == ''
+
+    suspend_loop.process_input(['ctrl z'])
+    assert entry.edit_text == ''
+    assert view.search == ''
+    suspend_loop.screen.request_suspend.assert_not_called()
 
 
 def wheel(view, button, row):
@@ -200,3 +226,29 @@ def test_diff_saves_inline_comment_once_when_leaving_editor(diff_view, leave_wit
         assert view.listbox.focus is not editor
         wheel(view, urwid.MouseButton.WHEEL_DOWN, 1)
         view.saveComment.assert_called_once()
+
+
+def test_diff_line_comment_selection_and_undo_save_the_current_text(diff_view):
+    view = diff_view
+    view.saveComment = Mock(return_value=5)
+    focus_first_new_line(view)
+    view.render(SIZE, focus=True)
+    assert view.keypress(SIZE, 'enter') is None
+    editor = view.listbox.focus
+    assert isinstance(editor, BaseDiffCommentEdit)
+    entry = editor.new if isinstance(view, SideDiffView) else editor.comment
+
+    for key in [*'draft', 'shift left', 'shift left', 'X']:
+        assert view.keypress(SIZE, key) is None
+    assert entry.edit_text == 'draX'
+    assert view.keypress(SIZE, 'ctrl z') is None
+    assert entry.edit_text == 'draft'
+    assert view.keypress(SIZE, 'ctrl r') is None
+    assert entry.edit_text == 'draX'
+    assert view.keypress(SIZE, 'ctrl r') is None  # Empty redo history stays in the editor.
+    assert view.keypress(SIZE, 'ctrl z') is None
+    assert view.listbox.focus is editor
+    view.saveComment.assert_not_called()
+
+    assert view.keypress(SIZE, 'esc') == 'esc'
+    view.saveComment.assert_called_once_with(editor.context, 'draft', new=True)

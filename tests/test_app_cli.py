@@ -62,7 +62,7 @@ def test_ctrl_r_redoes_only_while_a_text_field_has_focus(monkeypatch):
     monkeypatch.setattr(urwid.command_map, '_command', urwid.command_map._command.copy())
     app.config.keymap.updateCommandMap()
 
-    field = mywid.MyEdit(edit_text='draft', undo_limit=100)
+    field = mywid.MyEdit(edit_text='draft')
     view = RepositoryListView.__new__(RepositoryListView)
     view.app = app
     view.searchInit()

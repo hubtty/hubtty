@@ -132,6 +132,9 @@ class MyEdit(urwid.Edit):
         if not self.ring:
             self.ring = KillRing()
         self.last_yank = None
+        kw.setdefault('undo_limit', 100)
+        kw.setdefault('allow_select', True)
+        kw.setdefault('select_attr', 'edit-selection')
         super().__init__(*args, **kw)
 
     def keypress(self, size, key):
@@ -165,7 +168,7 @@ class MyEdit(urwid.Edit):
                 self.ring.kill(text)
             return None
         unhandled = super().keypress(size, key)
-        if self.undo_limit and command in (keymap.UNDO, keymap.REDO):
+        if command in (keymap.UNDO, keymap.REDO):
             # Do not dispatch a screen shortcut when the history is empty.
             return None
         return unhandled

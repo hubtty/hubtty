@@ -62,12 +62,12 @@ without changing the configuration file.
 To select terminal text (e.g., to copy to the clipboard), hold Shift
 while dragging.
 
-In the Review dialog's message editor, drag the mouse without Shift or
-use Shift with the arrow keys to select text for replacement.
-With the message editor focused, use Ctrl+Z to undo and Ctrl+R to redo.
-The ``undo`` and ``redo`` commands can be rebound. Outside the message
-editor, Ctrl+R still refreshes where available, and Ctrl+Z retains
-its terminal suspend behavior.
+In text fields, including inline diff comments, drag the mouse without
+Shift or use Shift with the arrow keys to select text for replacement.
+With a text field focused, use Ctrl+Z to undo and Ctrl+R to redo.
+Each field has its own undo history. The ``undo`` and ``redo`` commands
+can be rebound. Outside text fields, Ctrl+R still refreshes where
+available, and Ctrl+Z retains the terminal's suspend behavior.
 
 Commit Range Diffs (Interdiff)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
