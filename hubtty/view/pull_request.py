@@ -1037,6 +1037,40 @@ class PullRequestListBox(urwid.ListBox):
         return super().keypress(size, key)
 
 
+def _build_approval_grid(app, pr):
+    headers = ('Name', 'Changes Requested', 'Comment', 'Approved')
+    layout = TableLayout([
+        TableColumn(min_width=4, max_width=40, wrap='ellipsis', priority=1),
+        *(TableColumn(min_width=3, align='center', wrap='ellipsis') for _ in headers[1:]),
+    ], dividechars=2)
+    rows = [layout.row([('table-header', header) for header in headers], selectable=False)]
+    reviewers = {}
+    pending_message = pr.hasPendingMessage()
+    for approval in pr.approvals:
+        reviewer = approval.reviewer
+        cells = reviewers.get(reviewer.id)
+        if cells is None:
+            style = 'reviewer-own-name' if app.isOwnAccount(reviewer) else 'reviewer-name'
+            cells = reviewers[reviewer.id] = {'Name': (style, approval.reviewer_name)}
+
+        if approval.sha != pr.commits[-1].sha:
+            continue
+        match approval.state:
+            case 'APPROVED' | 'APPROVE':
+                column, style, mark, draft_state = 'Approved', 'positive-label', '✓', 'APPROVE'
+            case 'CHANGES_REQUESTED' | 'REQUEST_CHANGES':
+                column, style, mark, draft_state = 'Changes Requested', 'negative-label', '✗', 'REQUEST_CHANGES'
+            case _:
+                column, style, mark, draft_state = 'Comment', None, '•', 'COMMENT'
+        if approval.state == draft_state and not pending_message:
+            mark = f'({mark})'
+        cells[column] = (style, mark) if style else mark
+
+    rows.extend(layout.row([cells.get(header, '') for header in headers], selectable=False)
+                for cells in reviewers.values())
+    return urwid.Pile(rows)
+
+
 class PullRequestView(urwid.WidgetWrap):
     def getCommands(self):
         return [
@@ -1148,14 +1182,13 @@ class PullRequestView(urwid.WidgetWrap):
             pr_info.append(row)
         pr_info = urwid.Pile(pr_info)
         self.pr_description = PrDescriptionBox(app, self.md)
-        votes = mywid.Table([])
         self.depends_on = urwid.Pile([])
         self.depends_on_rows = {}
         self.needed_by = urwid.Pile([])
         self.needed_by_rows = {}
         self.related_prs = urwid.Pile([self.depends_on, self.needed_by])
         self.results = mywid.HyperText('') # because it scrolls better than a table
-        self.grid = urwid.GridFlow([pr_info, self.pr_description, votes, self.results],
+        self.grid = urwid.GridFlow([pr_info, self.pr_description, urwid.Text(''), self.results],
                                      cell_width=80, h_sep=2, v_sep=1, align='left')
         self.listbox = PullRequestListBox(urwid.SimpleFocusListWalker([]), wheel='view')
         self._w.contents.append((self.app.header, ('pack', 1)))
@@ -1275,53 +1308,7 @@ class PullRequestView(urwid.WidgetWrap):
             self.permalink_label.text.set_text(('pr-data', self.permalink_url))
             self.pr_description.set_description(pr.title, pr.body, self.repository_name)
 
-            review_states = ['Changes Requested', 'Comment', 'Approved']
-            approval_headers = [urwid.Text(('table-header', 'Name'))]
-            for state in review_states:
-                approval_headers.append(urwid.Text(('table-header', state)))
-            votes = mywid.Table(approval_headers)
-            approvals_for_account = {}
-            pending_message = pr.hasPendingMessage()
-            for approval in pr.approvals:
-                approvals = approvals_for_account.get(approval.reviewer.id)
-                if not approvals:
-                    approvals = {}
-                    row = []
-                    if self.app.isOwnAccount(approval.reviewer):
-                        style = 'reviewer-own-name'
-                    else:
-                        style = 'reviewer-name'
-                    row.append(urwid.Text((style, approval.reviewer_name)))
-                    for i, state in enumerate(review_states):
-                        w = urwid.Text('', align=urwid.CENTER)
-                        approvals[state] = w
-                        row.append(w)
-                    approvals_for_account[approval.reviewer.id] = approvals
-                    votes.addRow(row)
-                # Only set approval status if the review is for the current commit
-                if approval.sha == pr.commits[-1].sha:
-                    match approval.state:
-                        case 'APPROVED' | 'APPROVE':
-                            text = '✓'
-                            if approval.state == 'APPROVE' and not pending_message:
-                                text = '(' + text + ')'
-                            approvals['Approved'].set_text(('positive-label', text))
-                        case 'CHANGES_REQUESTED' | 'REQUEST_CHANGES':
-                            text = '✗'
-                            if approval.state == 'REQUEST_CHANGES' and not pending_message:
-                                text = '(' + text + ')'
-                            approvals['Changes Requested'].set_text(('negative-label', text))
-                        case _:
-                            text = '•'
-                            if approval.state == 'COMMENT' and not pending_message:
-                                text = '(' + text + ')'
-                            approvals['Comment'].set_text(text)
-            votes = urwid.Padding(votes, width='pack')
-
-            # TODO: update the existing table rather than replacing it
-            # wholesale.  It will become more important if the table
-            # gets selectable items (like clickable names).
-            self.grid.contents[2] = (votes, ('given', 80))
+            self.grid.contents[2] = (_build_approval_grid(self.app, pr), ('given', 80))
 
             # self.refreshDependencies(session, pr)
 
