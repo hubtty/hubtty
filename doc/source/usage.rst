@@ -69,6 +69,10 @@ Each field has its own undo history. The ``undo`` and ``redo`` commands
 can be rebound. Outside text fields, Ctrl+R still refreshes where
 available, and Ctrl+Z retains the terminal's suspend behavior.
 
+Use Alt+B and Alt+F to move by words. Ctrl+W deletes the preceding
+whitespace-delimited word (for example, ``foo/bar`` counts as one word).
+Ctrl+Y can yank the deleted text into the same field or another field.
+
 Commit Range Diffs (Interdiff)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 

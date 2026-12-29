@@ -43,6 +43,12 @@ GLOBAL_HELP = (
      "Yank from kill ring (editing)"),
     (keymap.YANK_POP,
      "Replace previous yank from kill ring (editing)"),
+    (keymap.DELETE_SPACE_WORD_LEFT,
+     "Kill the preceding whitespace-delimited word (editing)"),
+    (keymap.WORD_LEFT,
+     "Move backward one word (editing)"),
+    (keymap.WORD_RIGHT,
+     "Move forward one word (editing)"),
     )
 
 NAVIGATION_TARGET = 'hubtty navigation'
@@ -135,7 +141,7 @@ class MyEdit(urwid.Edit):
         kw.setdefault('undo_limit', 100)
         kw.setdefault('allow_select', True)
         kw.setdefault('select_attr', 'edit-selection')
-        super().__init__(*args, **kw)
+        super().__init__(*args, kill_buffer=self.ring.ring, **kw)
 
     def keypress(self, size, key):
         command = self._command_map[key]
@@ -168,8 +174,9 @@ class MyEdit(urwid.Edit):
                 self.ring.kill(text)
             return None
         unhandled = super().keypress(size, key)
-        if command in (keymap.UNDO, keymap.REDO):
-            # Do not dispatch a screen shortcut when the history is empty.
+        if command in (keymap.UNDO, keymap.REDO, keymap.DELETE_SPACE_WORD_LEFT,
+                       keymap.WORD_LEFT, keymap.WORD_RIGHT):
+            # Keep editor shortcuts local even when there is nothing to do.
             return None
         return unhandled
 

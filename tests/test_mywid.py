@@ -12,20 +12,20 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
-"""Tests for hubtty.mywid.GrowingEditBox and hubtty.mywid.FixedOverlay."""
+"""Tests for editor widgets and overlays."""
 
+import pytest
 import urwid
 
+from hubtty import keymap
 from hubtty import markdown
 from hubtty import mywid
 
 
-class FakeRing:
-    def kill(self, text):
-        pass
-
-    def yank(self, repeat=False):
-        return None
+@pytest.fixture
+def editor_keymap(monkeypatch):
+    monkeypatch.setattr(urwid.command_map, '_command', urwid.command_map._command.copy())
+    keymap.KeyMap({}).updateCommandMap()
 
 
 class FakeScreen:
@@ -60,8 +60,61 @@ class StubRenderer:
 
 
 def make_edit(text=''):
-    return mywid.MyEdit('Message: \n', edit_text=text, multiline=True,
-                        ring=FakeRing())
+    return mywid.MyEdit('Message: \n', edit_text=text, multiline=True)
+
+
+def test_ctrl_w_kills_a_whitespace_delimited_word_and_undoes(editor_keymap):
+    ring = mywid.KillRing()
+    text = 'alpha foo/bar  tail'
+    entry = mywid.MyEdit(edit_text=text, edit_pos=text.index('tail'), ring=ring)
+    size = (40,)
+
+    assert entry.keypress(size, 'ctrl w') is None
+    assert entry.edit_text == 'alpha tail'
+    assert entry.edit_pos == len('alpha ')
+    entry.keypress(size, 'ctrl z')
+    assert entry.edit_text == text
+    assert entry.edit_pos == text.index('tail')
+    entry.keypress(size, 'ctrl r')
+    assert entry.edit_text == 'alpha tail'
+
+    other = mywid.MyEdit(ring=ring)
+    other.keypress(size, 'ctrl y')
+    assert other.edit_text == 'foo/bar  '
+    assert entry.edit_text == 'alpha tail'
+
+
+def test_yank_pop_postchange_observes_final_caret(editor_keymap):
+    ring = mywid.KillRing()
+    ring.kill('long ')
+    ring.kill('a ')
+    entry = mywid.MyEdit(edit_text='one three', edit_pos=4, ring=ring)
+    size = (40,)
+    entry.keypress(size, 'ctrl y')
+    assert entry.edit_text == 'one a three'
+
+    changes = []
+
+    def record_change(widget, old_text):
+        changes.append((widget.edit_text, widget.edit_pos))
+
+    urwid.connect_signal(entry, 'postchange', record_change)
+    entry.keypress(size, 'meta y')
+
+    assert changes == [('one long three', len('one long '))]
+
+
+def test_alt_b_and_f_move_by_words_and_extend_selection(editor_keymap):
+    entry = mywid.MyEdit(edit_text='one two three')
+    size = (40,)
+    for pos in (8, 4, 0, 0):
+        assert entry.keypress(size, 'meta b') is None
+        assert entry.edit_pos == pos
+    assert entry.keypress(size, 'meta f') is None
+    assert entry.edit_pos == 3
+    assert entry.keypress(size, 'shift meta f') is None
+    assert entry.highlight == (3, 7)
+    assert entry.edit_text == 'one two three'
 
 
 class TestGrowingEditBoxSizing:
