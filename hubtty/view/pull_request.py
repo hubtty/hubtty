@@ -102,15 +102,16 @@ class _PullRequestForm(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
     def __init__(self, app, title, rows, buttons):
         self.app = app
         body = urwid.Pile(rows, select_navigation=True)
-        viewport = urwid.Scrollable(body, flow=True, page_keys='cursor')
+        self._viewport = urwid.ScrollBar(urwid.Scrollable(body, flow=True, page_keys='cursor'),
+                                         delegate_selectable=True)
         footer = urwid.GridFlow([], 1, h_sep=2, v_sep=0, align='left',
                                 select_navigation=True)
         footer.contents.extend((button, footer.options('pack')) for button in buttons)
         footer.focus_position = 0
         self._footer = footer
         self._compact = urwid.Padding(urwid.Filler(footer, valign='middle'), left=1, right=1)
-        self._layout = urwid.Pile([viewport, ('pack', footer)], select_navigation=True,
-                                  focus_item=viewport if body.selectable() else footer)
+        self._layout = urwid.Pile([self._viewport, ('pack', footer)], select_navigation=True,
+                                  focus_item=self._viewport if body.selectable() else footer)
         super().__init__(urwid.LineBox(self._layout, title))
 
     def _layout_for(self, size):
@@ -132,14 +133,6 @@ class _PullRequestForm(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
         layout = self._layout_for(size)
         if not self._hides_focus(layout):
             return layout.get_cursor_coords(size)
-
-    def mouse_event(self, size, event, button, col, row, focus):
-        layout = self._layout_for(size)
-        hidden = self._hides_focus(layout)
-        handled = layout.mouse_event(size, event, button, col, row, focus and not hidden)
-        if hidden and handled and button == 1 and urwid.util.is_mouse_press(event):
-            self._layout.focus = self._footer
-        return handled
 
     def _focused_editor(self):
         widget = self._layout.focus
@@ -168,7 +161,13 @@ class _PullRequestForm(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
         if not pending and (hidden or action):
             editor = self._focused_editor()
             if editor is not None:
-                key = editor.keypress((max(1, size[0] - 2),), key)
+                width = max(1, size[0] - 2)
+                if len(size) == 2:
+                    # Use a one-row viewport when the compact layout hides the editor.
+                    height = max(1, size[1] - 2 - self._footer.rows((width,), True))
+                    body_size, _ = self._viewport._focused_original_geometry((width, height))
+                    width = body_size[0]
+                key = editor.keypress((max(1, width),), key)
                 if key is None:
                     return None
         if action:
@@ -188,6 +187,40 @@ class _PullRequestForm(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
     def open(self):
         self.app.popup(self, relative_width=60, min_width=40, height='pack',
                        shrink_to_fit=True)
+
+    def mouse_event(self, size, event, button, col, row, focus):
+        layout = self._layout_for(size)
+        wheel = (urwid.util.is_mouse_press(event)
+                 and button in (urwid.MouseButton.WHEEL_UP, urwid.MouseButton.WHEEL_DOWN))
+        if layout is self._w and len(size) == 2 and (wheel or button == urwid.MouseButton.LEFT):
+            width, height = size[0] - 2, size[1] - 2
+            if width < 1 or height < 1:
+                return False
+            viewport = self._viewport
+            viewport_size = self._layout.get_rows_sizes((width, height), focus)[2][0]
+            body_width, body_height = viewport_size
+            body_focus = focus and self._layout.focus is viewport
+            scrollable = viewport.original_widget
+            body_size = (max(0, body_width - viewport.scrollbar_width), body_height)
+            on_track = 1 <= row <= body_height and body_size[0] <= col - 1 < body_width
+            if not wheel and on_track and scrollable.rows_max(viewport_size, body_focus) > body_height:
+                # Bypass the Pile so a track press does not take focus from the footer.
+                return viewport.mouse_event(viewport_size, event, button, col - 1, row - 1, body_focus)
+            if wheel:
+                # Send wheel events over the fixed footer and border to the viewport too.
+                # ScrollBar measures without focus, which can count the shorter Markdown preview.
+                if not body_height or scrollable.rows_max(viewport_size, body_focus) <= body_height:
+                    return False
+                limit = scrollable.rows_max(body_size, body_focus) - body_height
+                step = -1 if button == urwid.MouseButton.WHEEL_UP else 1
+                pos = scrollable.get_scrollpos(body_size, body_focus)
+                scrollable.set_scrollpos(max(0, min(pos + step, limit)))
+                return True
+        hidden = self._hides_focus(layout)
+        handled = layout.mouse_event(size, event, button, col, row, focus and not hidden)
+        if hidden and handled and button == 1 and urwid.util.is_mouse_press(event):
+            self._layout.focus = self._footer
+        return handled
 
 
 class ReviewDialog(_PullRequestForm):
