@@ -20,7 +20,6 @@ import os
 import urwid
 
 from hubtty import keymap
-from hubtty import markdown
 from hubtty import mywid
 from hubtty import sync
 from hubtty.view import pull_request as view_pr
@@ -737,9 +736,7 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
             lambda button: self.closeReview(dialog, rows, True, True))
         urwid.connect_signal(dialog, 'cancel',
             lambda button: self.closeReview(dialog, rows, False, False))
-        self.app.popup(dialog,
-                       relative_width=60, min_width=60,
-                       height='pack')
+        dialog.open()
 
     def closeReview(self, dialog, rows, upload, merge):
         approval, message = dialog.getValues()
@@ -788,9 +785,7 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
                     lambda button: self.app.backScreen())
         urwid.connect_signal(dialog, 'merge', lambda button:
                                  self.doMergePullRequest(dialog, pr_key))
-        self.app.popup(dialog,
-                       relative_width=60, min_width=60,
-                       height='pack')
+        dialog.open()
 
     def doMergePullRequest(self, dialog, pr_key):
         pending_merge = None
@@ -823,24 +818,17 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
         self.refresh()
 
     def closePullRequest(self):
-        dialog = mywid.TextEditDialog('Close pull request', 'Message:',
-                                      'Close pull request', '',
-                                      app=self.app,
-                                      md=markdown.Renderer(self.app))
-        urwid.connect_signal(dialog, 'cancel', self.app.backScreen)
-        urwid.connect_signal(dialog, 'save', lambda button:
-                                 self.doCloseReopenPullRequest(dialog, 'closed'))
-        self.app.popup(dialog)
+        self._closeReopenPullRequest('closed')
 
     def reopenPullRequest(self):
-        dialog = mywid.TextEditDialog('Reopen pull request', 'Message:',
-                                      'Reopen pull request', '',
-                                      app=self.app,
-                                      md=markdown.Renderer(self.app))
-        urwid.connect_signal(dialog, 'cancel', self.app.backScreen)
+        self._closeReopenPullRequest('open')
+
+    def _closeReopenPullRequest(self, state):
+        dialog = view_pr.CloseReopenDialog(self.app, state)
+        urwid.connect_signal(dialog, 'cancel', lambda button: self.app.backScreen())
         urwid.connect_signal(dialog, 'save', lambda button:
-                             self.doCloseReopenPullRequest(dialog, 'open'))
-        self.app.popup(dialog)
+                             self.doCloseReopenPullRequest(dialog, state))
+        dialog.open()
 
     def doCloseReopenPullRequest(self, dialog, state):
         rows = [row for row in self.pr_rows.values() if row.mark]

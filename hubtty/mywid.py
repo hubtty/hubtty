@@ -68,27 +68,6 @@ class TextButton(urwid.Button):
             return mark_navigation_target(canvas, 0, self, canvas.rows() - 1)
         return canvas
 
-class FixedButton(urwid.Button):
-    def sizing(self):
-        return frozenset([urwid.FIXED])
-
-    def pack(self, size, focus=False):
-        return (len(self.get_label())+4, 1)
-
-class FixedRadioButton(urwid.RadioButton):
-    def sizing(self):
-        return frozenset([urwid.FIXED])
-
-    def pack(self, size, focus=False):
-        return (len(self.get_label())+4, 1)
-
-class FixedCheckBox(urwid.CheckBox):
-    def sizing(self):
-        return frozenset([urwid.FIXED])
-
-    def pack(self, size, focus=False):
-        return (len(self.get_label())+4, 1)
-
 class TableColumn(urwid.Pile):
     def sizing(self):
         """Explicit declare flow sizing due to the custom pack method."""
@@ -157,6 +136,7 @@ class MyEdit(urwid.Edit):
             text = self.edit_text[self.edit_pos:]
             self.edit_text = self.edit_text[:self.edit_pos]
             self.ring.kill(text)
+            return None
         return super().keypress(size, key)
 
 EDIT_FIELD_ATTR = 'edit-field'
@@ -295,8 +275,8 @@ class LineEditDialog(ButtonDialog):
     def __init__(self, app, title, message, entry_prompt=None,
                  entry_text='', ring=None):
         self.app = app
-        save_button = FixedButton('Save')
-        cancel_button = FixedButton('Cancel')
+        save_button = urwid.Button('Save')
+        cancel_button = urwid.Button('Cancel')
         urwid.connect_signal(save_button, 'click',
                              lambda button:self._emit('save'))
         urwid.connect_signal(cancel_button, 'click',
@@ -317,36 +297,10 @@ class LineEditDialog(ButtonDialog):
             return None
         return key
 
-class TextEditDialog(urwid.WidgetWrap, LineBoxTitlePropertyMixin):
-    signals = ['save', 'cancel']
-    def __init__(self, title, prompt, button, text, ring=None,
-                app=None, md=None):
-        save_button = FixedButton(button)
-        cancel_button = FixedButton('Cancel')
-        urwid.connect_signal(save_button, 'click',
-                             lambda button:self._emit('save'))
-        urwid.connect_signal(cancel_button, 'click',
-                             lambda button:self._emit('cancel'))
-        button_widgets = [('pack', save_button),
-                          ('pack', cancel_button)]
-        button_columns = urwid.Columns(button_widgets, dividechars=2)
-        rows = []
-        self.entry = MyEdit(edit_text=text, multiline=True, ring=ring)
-        rows.append(urwid.Text(prompt))
-        if app is not None:
-            rows.append(GrowingEditBox(app, self.entry, md=md))
-        else:
-            rows.append(highlightEdit(self.entry))
-        rows.append(urwid.Divider())
-        rows.append(button_columns)
-        pile = urwid.Pile(rows)
-        fill = urwid.Filler(pile, valign='top')
-        super().__init__(urwid.LineBox(fill, title))
-
 class MessageDialog(ButtonDialog):
     signals = ['close']
     def __init__(self, title, message):
-        ok_button = FixedButton('OK')
+        ok_button = urwid.Button('OK')
         urwid.connect_signal(ok_button, 'click',
                              lambda button:self._emit('close'))
         super().__init__(title, message, buttons=[ok_button])
@@ -354,8 +308,8 @@ class MessageDialog(ButtonDialog):
 class YesNoDialog(ButtonDialog):
     signals = ['yes', 'no']
     def __init__(self, title, message):
-        yes_button = FixedButton('Yes')
-        no_button = FixedButton('No')
+        yes_button = urwid.Button('Yes')
+        no_button = urwid.Button('No')
         urwid.connect_signal(yes_button, 'click',
                              lambda button:self._emit('yes'))
         urwid.connect_signal(no_button, 'click',
@@ -658,8 +612,8 @@ class CollapsibleSection(urwid.WidgetWrap):
     """An expandable/collapsible section widget.
 
     Shows a clickable summary line with a disclosure triangle
-    (▶ collapsed, ▼ expanded).  Clicking toggles visibility of the
-    body widget.  Collapsed by default.
+    (▶ collapsed, ▼ expanded). The title's navigation marker lets the
+    PR view activate a wrapped summary while any of its rows are visible.
     """
     _focus_map = {
         'collapsible-title': 'focused-collapsible-title',

@@ -93,7 +93,7 @@ class SyncTasksDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
     def __init__(self, app):
         self.app = app
         self.text_widget = urwid.Text('')
-        ok_button = mywid.FixedButton('OK')
+        ok_button = urwid.Button('OK')
         urwid.connect_signal(ok_button, 'click',
                              lambda button: self._emit('close'))
         rows = [
@@ -258,8 +258,8 @@ class SearchDialog(mywid.ButtonDialog):
     signals = ['search', 'cancel']
     def __init__(self, app, default):
         self.app = app
-        search_button = mywid.FixedButton('Search')
-        cancel_button = mywid.FixedButton('Cancel')
+        search_button = urwid.Button('Search')
+        cancel_button = urwid.Button('Cancel')
         urwid.connect_signal(search_button, 'click',
                              lambda button:self._emit('search'))
         urwid.connect_signal(cancel_button, 'click',
@@ -741,7 +741,7 @@ class App:
     def popup(self, widget,
               relative_width=50, relative_height=25,
               min_width=20, min_height=8,
-              width=None, height=None):
+              width=None, height=None, *, shrink_to_fit=False):
         self.clearInputBuffer()
         if width is None:
             width = ('relative', relative_width)
@@ -750,7 +750,8 @@ class App:
         overlay = urwid.Overlay(widget, self.frame.body,
                                 'center', width,
                                 'middle', height,
-                                min_width=min_width, min_height=min_height)
+                                min_width=min_width, min_height=min_height,
+                                shrink_to_fit=shrink_to_fit)
         if hasattr(widget, 'title'):
             overlay.title = widget.title
         self.log.debug("Overlaying %s on screen %s", widget, self.frame.body)

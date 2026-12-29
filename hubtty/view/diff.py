@@ -170,12 +170,12 @@ class DiffContextButton(urwid.WidgetWrap):
 
     def __init__(self, view, diff, chunk):
         focus_map={'context-button':'focused-context-button'}
-        buttons = [mywid.FixedButton(('context-button', "Expand previous 10"),
-                                     on_press=self.prev),
-                   mywid.FixedButton(('context-button', "Expand"),
-                                     on_press=self.all),
-                   mywid.FixedButton(('context-button', "Expand next 10"),
-                                     on_press=self.next)]
+        buttons = [urwid.Button(('context-button', "Expand previous 10"),
+                                on_press=self.prev),
+                   urwid.Button(('context-button', "Expand"),
+                                on_press=self.all),
+                   urwid.Button(('context-button', "Expand next 10"),
+                                on_press=self.next)]
         self._buttons = buttons
         buttons = [('pack', urwid.AttrMap(b, None, focus_map=focus_map)) for b in buttons]
         buttons = urwid.Columns([urwid.Text('')] + buttons + [urwid.Text('')],
