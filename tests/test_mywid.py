@@ -86,6 +86,20 @@ class TestGrowingEditBoxSizing:
         assert box.rows((60,), focus=True) == 5
 
 
+def test_growing_edit_box_scrolls_when_caret_can_stay_visible():
+    edit = make_edit('\n'.join(f'line {n}' for n in range(20)))
+    edit.edit_pos = len('line 0')
+    box = mywid.GrowingEditBox(FakeApp(rows=13), edit)
+    size = (60,)
+    before = box.render(size, focus=True)
+    assert before.decoded_text[0].startswith('Message:')
+
+    assert box.mouse_event(size, 'mouse press', urwid.MouseButton.WHEEL_DOWN, *before.cursor, True)
+    after = box.render(size, focus=True)
+    assert after.decoded_text[0].startswith('line 0')
+    assert edit.edit_pos == len('line 0')
+
+
 class TestGrowingEditBoxPreview:
     def test_no_md_always_shows_edit_widget(self):
         app = FakeApp()

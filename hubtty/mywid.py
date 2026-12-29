@@ -156,6 +156,19 @@ def highlightEdit(widget):
 # roughly right since the box still scrolls internally past its cap.
 GROWING_EDIT_RESERVED_ROWS = 12
 
+
+class _EditListBox(urwid.ListBox):
+    def mouse_event(self, size, event, button, col, row, focus):
+        if (focus and urwid.util.is_mouse_press(event)
+                and button in (urwid.MouseButton.WHEEL_UP, urwid.MouseButton.WHEEL_DOWN)):
+            # Urwid's wheel fallback can report success even when the caret
+            # pins this single-widget viewport. Let the parent scroll instead.
+            before = self.get_scrollpos(size, focus)
+            return (super().mouse_event(size, event, button, col, row, focus)
+                    and self.get_scrollpos(size, focus) != before)
+        return super().mouse_event(size, event, button, col, row, focus)
+
+
 class GrowingEditBox(urwid.WidgetWrap):
     """Wrap a (typically multiline) editable text widget so it grows
     to fit its content, up to a limit based on the terminal's current
@@ -187,7 +200,7 @@ class GrowingEditBox(urwid.WidgetWrap):
         self.edit_widget = widget
         self.md = md
         self.min_height = min_height
-        self.box_adapter = urwid.BoxAdapter(urwid.ListBox([widget]), min_height)
+        self.box_adapter = urwid.BoxAdapter(_EditListBox([widget], wheel='view'), min_height)
         self._edit_attrmap = urwid.AttrMap(self.box_adapter, attr,
                                            focus_map=focus_attr)
         if md is not None:
