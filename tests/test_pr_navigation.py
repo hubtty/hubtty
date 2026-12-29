@@ -304,6 +304,32 @@ def test_message_arrows_reveal_collapsible_control():
     step_to_focus(box, size, 'up', *REPLY)
 
 
+def test_enter_toggles_markdown_details_from_wrapped_summary():
+    app = mock_app()
+    title = 'First ' + 'continuation ' * 17 + 'Last'
+    tail = '\n\n'.join(f'Trailing paragraph {i}' for i in range(12))
+    body = f'<details>\n<summary>{title}</summary>\n\nHidden body\n\n</details>\n\n{tail}'
+    message = pr_message(app, body, draft=False)
+    box = PullRequestListBox([message])
+    size = (28, HEIGHT)
+
+    box.keypress(size, 'down')
+    assert visible_focus(box.render(size, focus=True), *REPLY)
+    step_to_focus(box, size, 'down', '▶ First continuation'.encode(), 'focused-collapsible-title')
+    box.keypress(size, 'page down')
+    canvas = box.render(size, focus=True)
+    assert not any(b'First' in row for row in canvas.text)
+    assert visible_focus(canvas, b'continuation continuation', 'focused-collapsible-title')
+    box.keypress(size, 'enter')
+    assert any(b'Hidden body' in row for row in message.render(size[:1], focus=True).text)
+
+    box.keypress(size, 'page down')
+    assert not any(attr == 'focused-collapsible-title' for row in box.render(size, focus=True).content()
+                   for attr, _, _ in row)
+    box.keypress(size, 'enter')
+    assert any(b'Hidden body' in row for row in message.render(size[:1], focus=True).text)
+
+
 def test_message_keyboard_skips_code_blocks_and_blank_separator():
     app = mock_app()
     url = 'https://example.invalid'

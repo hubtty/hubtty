@@ -93,7 +93,7 @@ class SyncTasksDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
     def __init__(self, app):
         self.app = app
         self.text_widget = urwid.Text('')
-        ok_button = mywid.FixedButton('OK')
+        ok_button = urwid.Button('OK')
         urwid.connect_signal(ok_button, 'click',
                              lambda button: self._emit('close'))
         rows = [
@@ -258,8 +258,8 @@ class SearchDialog(mywid.ButtonDialog):
     signals = ['search', 'cancel']
     def __init__(self, app, default):
         self.app = app
-        search_button = mywid.FixedButton('Search')
-        cancel_button = mywid.FixedButton('Cancel')
+        search_button = urwid.Button('Search')
+        cancel_button = urwid.Button('Cancel')
         urwid.connect_signal(search_button, 'click',
                              lambda button:self._emit('search'))
         urwid.connect_signal(cancel_button, 'click',

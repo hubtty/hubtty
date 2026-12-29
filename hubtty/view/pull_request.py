@@ -38,8 +38,8 @@ class EditLabelsDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
     signals = ['save', 'cancel']
     def __init__(self, app, pr):
         self.app = app
-        save_button = mywid.FixedButton('Save')
-        cancel_button = mywid.FixedButton('Cancel')
+        save_button = urwid.Button('Save')
+        cancel_button = urwid.Button('Cancel')
         urwid.connect_signal(save_button, 'click',
                              lambda button:self._emit('save'))
         urwid.connect_signal(cancel_button, 'click',
@@ -54,7 +54,7 @@ class EditLabelsDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
         rows.append(urwid.Text("Labels:"))
         truecolors = (os.environ.get('COLORTERM') == 'truecolor')
         for label in pr.repository.labels:
-            b = mywid.FixedCheckBox(label.name, state=(label in pr.labels))
+            b = urwid.CheckBox(label.name, state=(label in pr.labels))
             if truecolors:
                 palette_item = "label_" + str(label.id)
                 b.set_label((palette_item, label.name))
@@ -279,6 +279,31 @@ class ReviewDialog(_ReviewMergeDialog):
 # for it.
 MERGE_METHODS_WITH_COMMIT_MESSAGE = ('merge', 'squash')
 
+class _MergeCommitFields(urwid.Collapsible):
+    """Include the disclosure and its expanded fields in the dialog's Tab order."""
+
+    def enter_selectable(self, *, reverse=False):
+        if reverse and self.expanded:
+            self.focus_position = 'body'
+            self.body.enter_selectable(reverse=True)
+        else:
+            self.focus_position = 'title'
+
+    def keypress(self, size, key):
+        key = super().keypress(size, key)
+        if key is None or not self.expanded:
+            return key
+        command = self._command_map[key]
+        if command == keymap.NEXT_SELECTABLE and self.focus_position == 'title':
+            self.focus_position = 'body'
+            self.body.enter_selectable()
+            return None
+        if command == keymap.PREV_SELECTABLE and self.focus_position == 'body':
+            self.focus_position = 'title'
+            return None
+        return key
+
+
 class MergeDialog(_ReviewMergeDialog):
     signals = ['merge', 'cancel']
     def __init__(self, app, pr, title='', message=''):
@@ -344,11 +369,13 @@ class MergeDialog(_ReviewMergeDialog):
                                         multiline=True, ring=app.ring)
             self._commit_title_field = mywid.highlightEdit(self.commit_title)
             self._commit_message_field = _DialogMessage(app, self.commit_message)
-            self.commit_fields_section = mywid.CollapsibleSection(
+            self.commit_fields_section = _MergeCommitFields(
                 'Customize commit title/message',
                 urwid.Pile([self._commit_title_field, self._commit_message_field],
                            select_navigation=True),
-                expanded=bool(title.strip() or message.strip()), select_navigation=True)
+                expanded=bool(title.strip() or message.strip()),
+                indicators=('▶', '▼'), attr_map='collapsible-title',
+                focus_map='focused-collapsible-title')
             self.commit_fields_pile = urwid.Pile([], select_navigation=True)
             self._updateCommitFields()
             rows.append(self.commit_fields_pile)
@@ -414,8 +441,8 @@ class EditPullRequestDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
     signals = ['save', 'cancel']
     def __init__(self, app, pr):
         self.app = app
-        save_button = mywid.FixedButton('Save')
-        cancel_button = mywid.FixedButton('Cancel')
+        save_button = urwid.Button('Save')
+        cancel_button = urwid.Button('Cancel')
         urwid.connect_signal(save_button, 'click',
             lambda button:self._emit('save'))
         urwid.connect_signal(cancel_button, 'click',
@@ -461,8 +488,8 @@ class InterdiffDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
                 commit.message.split('\n')[0],
             ))
 
-        diff_button = mywid.FixedButton('Diff')
-        cancel_button = mywid.FixedButton('Cancel')
+        diff_button = urwid.Button('Diff')
+        cancel_button = urwid.Button('Cancel')
         urwid.connect_signal(diff_button, 'click',
             lambda button: self._emit('diff'))
         urwid.connect_signal(cancel_button, 'click',
@@ -569,7 +596,7 @@ class InterdiffDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
         return key
 
 
-class ReviewButton(mywid.FixedButton):
+class ReviewButton(urwid.Button):
     def __init__(self, commit_row):
         super().__init__(('commit-button', 'Review'))
         self.commit_row = commit_row

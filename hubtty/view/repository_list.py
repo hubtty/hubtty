@@ -29,8 +29,8 @@ class TopicSelectDialog(urwid.WidgetWrap):
 
     def __init__(self, title, topics):
         button_widgets = []
-        ok_button = mywid.FixedButton('OK')
-        cancel_button = mywid.FixedButton('Cancel')
+        ok_button = urwid.Button('OK')
+        cancel_button = urwid.Button('Cancel')
         urwid.connect_signal(ok_button, 'click',
                              lambda button:self._emit('ok'))
         urwid.connect_signal(cancel_button, 'click',
@@ -43,7 +43,7 @@ class TopicSelectDialog(urwid.WidgetWrap):
         self.topic_keys = {}
         rows = []
         for key, name in topics:
-            button = mywid.FixedRadioButton(self.topic_buttons, name)
+            button = urwid.RadioButton(self.topic_buttons, name)
             self.topic_keys[button] = key
             rows.append(button)
 

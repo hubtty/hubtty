@@ -115,6 +115,10 @@ def test_review_actions_after_paste_and_resize(dialog_app, size, action, tabs, u
     app.backScreen.assert_called_once_with()
 
 
+def paste(app, text):
+    return press(app, *('enter' if char == '\n' else char for char in text))
+
+
 def test_review_draft_and_escape_on_older_commit(dialog_app):
     app, session = dialog_app
     commit = review_commit(session, allowed=False, latest=False, draft='Previous draft')
@@ -322,6 +326,72 @@ def test_merge_fields_and_action_after_resize(dialog_app, entry):
     pr.createPendingMerge.assert_called_once_with('abcdef0', 'squash',
                                                   commit_title='Custom title', commit_message=body)
     assert app.frame.body is screen and screen.focus_position == 1
+
+
+def test_compact_merge_keeps_focus_on_commit_message(dialog_app):
+    app, session = dialog_app
+    pr = mergeable_pr()
+    pr.commits = [SimpleNamespace(sha='abcdef0')]
+    pr.createPendingMerge = Mock()
+    session.getPullRequest.return_value = pr
+    view = Mock(app=app, pr_key=1)
+    view.doMergePullRequest = PullRequestView.doMergePullRequest.__get__(view)
+    PullRequestView.mergePullRequest(view)
+    overlay = app.frame.body
+    editor = overlay.top_w.commit_message
+
+    with app.loop.screen.start():
+        draw(app)
+        press(app, 'tab', 'tab', 'tab', 'enter', 'tab', 'tab')
+        paste(app, 'FirstSecond')
+        press(app, 'home', *(['right'] * 5))
+        text = resize(app, (40, 4))
+        assert '< Merge >' in text and 'FirstSecond' not in text
+        assert app.loop.screen.canvases[-1].cursor is None
+        press(app, 'enter')
+        assert editor.edit_text == 'First\nSecond'
+        assert editor.edit_pos == 6
+        assert app.frame.body is overlay
+        pr.createPendingMerge.assert_not_called()
+        app.sync.submitTask.assert_not_called()
+        press(app, 'tab', 'enter')
+
+    pr.createPendingMerge.assert_called_once_with('abcdef0', 'merge', commit_title=None,
+                                                  commit_message='First\nSecond')
+    app.sync.submitTask.assert_called_once()
+
+
+def test_merge_disclosure_preserves_focus_style_and_prefilled_fields(dialog_app):
+    app, _ = dialog_app
+    dialog = MergeDialog(app, mergeable_pr(), title='Prefilled title', message='Prefilled body')
+    dialog.open()
+    section = dialog.commit_fields_section
+
+    with app.loop.screen.start():
+        text = draw(app)
+        assert '▼ Customize commit title/message' in text
+        assert 'Prefilled title' in text and 'Prefilled body' in text
+        canvas = app.loop.screen.canvases[-1]
+        row = next(i for i, line in enumerate(canvas.decoded_text) if 'Customize' in line)
+        assert any(attr == 'collapsible-title' for attr, _, _ in list(canvas.content())[row])
+
+        press(app, 'tab', 'tab', 'tab')
+        canvas = app.loop.screen.canvases[-1]
+        col, row = canvas.cursor
+        assert '▼ Customize' in canvas.decoded_text[row]
+        assert any(attr == 'focused-collapsible-title' for attr, _, _ in list(canvas.content())[row])
+        press(app, 'tab')
+        assert section.focus_position == 'body'
+        text = press(app, ('mouse press', 1, col, row), ('mouse release', 1, col, row))
+        assert '▶ Customize commit title/message' in text
+        assert 'Prefilled title' not in text and 'Prefilled body' not in text
+        assert section.focus_position == 'title'
+        press(app, 'tab')
+        canvas = app.loop.screen.canvases[-1]
+        assert '< Merge >' in canvas.decoded_text[canvas.cursor[1]]
+        text = press(app, 'shift tab', 'enter')
+        assert 'Prefilled title' in text and 'Prefilled body' in text
+    assert dialog.getValues() == ('merge', 'Prefilled title', 'Prefilled body')
 
 
 def test_merge_queue_action_wraps_and_stays_reachable(dialog_app):
