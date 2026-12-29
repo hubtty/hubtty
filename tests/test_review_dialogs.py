@@ -117,6 +117,78 @@ def test_review_actions_after_paste_and_resize(dialog_app, size, action, tabs, u
     app.backScreen.assert_called_once_with()
 
 
+@pytest.mark.parametrize('selection', ['keyboard', 'mouse'])
+def test_review_undo_redo_selection_across_preview_and_resize(dialog_app, selection):
+    app, session = dialog_app
+    commit = review_commit(session, draft='**Draft** tail')
+    pr_view = Mock(app=app)
+    button = ReviewButton(SimpleNamespace(pr_view=pr_view, commit_key=commit.key))
+    button.openReview()
+    editor = button.dialog.message
+
+    with app.loop.screen.start():
+        press(app, 'down', 'down', 'down', 'end')
+        if selection == 'keyboard':
+            press(app, *(['shift left'] * 4))
+        else:
+            col, row = app.loop.screen.canvases[-1].cursor
+            press(app, ('mouse press', 1, col, row), ('mouse drag', 1, col - 4, row),
+                  ('mouse release', 1, col - 4, row))
+        assert editor.highlight == (10, 14)
+        canvas = app.loop.screen.canvases[-1]
+        _, row = canvas.cursor
+        assert any(isinstance(attr, urwid.LayeredAttr) and attr.layers[0] == 'edit-selection'
+                   for attr, _, _ in list(canvas.content())[row])
+
+        press(app, 'X')
+        assert editor.edit_text == '**Draft** X'
+        text = resize(app, (40, 10))
+        assert '**Draft** X' in text
+        text = press(app, 'tab')
+        assert 'Draft X' in text and '**Draft**' not in text
+        press(app, 'shift tab', 'ctrl z')
+        assert editor.edit_text == '**Draft** tail'
+        assert '**Draft** tail' in press(app, 'ctrl z')  # The prefilled draft is not an edit.
+        assert '**Draft** X' in press(app, 'ctrl r')
+        assert 'Draft X' in press(app, 'tab')
+        press(app, 'enter')
+
+    pr_view.saveReview.assert_called_once_with(commit.key, 'COMMENT', '**Draft** X', True, False)
+
+
+def test_review_kill_yank_and_repeated_yank_pop_are_individual_edits(dialog_app):
+    app, session = dialog_app
+    app.config.keymap = keymap.KeyMap({'undo': 'meta u', 'redo': 'meta U'})
+    app.config.keymap.updateCommandMap()
+    assert app.config.keymap.getCommands(['ctrl r']) == [keymap.REFRESH]
+    assert not app.config.keymap.getCommands(['ctrl z'])
+    commit = review_commit(session, draft='abc tail!')
+    dialog = ReviewDialog(app, commit.key)
+    dialog.open()
+    editor = dialog.message
+    other_editor = mywid.MyEdit(edit_text='elsewhere', edit_pos=0, ring=app.ring)
+    other_editor.keypress((40,), 'ctrl k')
+    assert not other_editor.undo()
+
+    with app.loop.screen.start():
+        press(app, 'down', 'down', 'down', 'end', 'left', 'ctrl k')
+        assert editor.edit_text == 'abc tail'
+        press(app, 'meta u')
+        assert editor.edit_text == 'abc tail!'
+        press(app, 'meta U')
+        assert editor.edit_text == 'abc tail'
+        press(app, *(['shift left'] * 4), 'ctrl y')
+        assert editor.edit_text == 'abc !'
+        press(app, 'meta y')
+        assert editor.edit_text == 'abc elsewhere'
+        press(app, 'meta y')
+        assert editor.edit_text == 'abc !'
+        press(app, 'meta u', 'meta u', 'meta u')
+        assert editor.edit_text == 'abc tail'
+        press(app, 'meta U', 'meta U', 'meta U')
+        assert editor.edit_text == 'abc !'
+
+
 def paste(app, text):
     return press(app, *('enter' if char == '\n' else char for char in text))
 

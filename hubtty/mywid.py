@@ -33,6 +33,10 @@ GLOBAL_HELP = (
      "List held pull requests"),
     (keymap.SYNC_TASKS,
      "Show sync task queue"),
+    (keymap.UNDO,
+     "Undo last edit (editing)"),
+    (keymap.REDO,
+     "Redo last edit (editing)"),
     (keymap.KILL,
      "Kill to end of line (editing)"),
     (keymap.YANK,
@@ -131,29 +135,45 @@ class MyEdit(urwid.Edit):
         super().__init__(*args, **kw)
 
     def keypress(self, size, key):
-        if self._command_map[key] == keymap.YANK:
+        command = self._command_map[key]
+        if command == keymap.YANK:
+            self.last_yank = None
             text = self.ring.yank()
             if text:
-                self.last_yank = (self.edit_pos, self.edit_pos+len(text))
-                self.insert_text(text)
-            return
-        if self._command_map[key] == keymap.YANK_POP:
+                start = self.highlight[0] if self.highlight else self.edit_pos
+                with self.editing():
+                    self.insert_text(text)
+                self.last_yank = (start, start + len(text))
+            return None
+        if command == keymap.YANK_POP:
             if not self.last_yank:
-                return
+                return None
             text = self.ring.yank(True)
             if text:
-                self.edit_text = (self.edit_text[:self.last_yank[0]] +
-                                  self.edit_text[self.last_yank[1]:])
-                self.last_yank = (self.edit_pos, self.edit_pos+len(text))
-                self.insert_text(text)
-            return
-        self.last_yank = None
-        if self._command_map[key] == keymap.KILL:
-            text = self.edit_text[self.edit_pos:]
-            self.edit_text = self.edit_text[:self.edit_pos]
-            self.ring.kill(text)
+                start, end = self.last_yank
+                with self.editing():
+                    self.set_edit_text(self.edit_text[:start] + text + self.edit_text[end:],
+                                       edit_pos=start + len(text))
+                self.last_yank = (start, start + len(text))
             return None
-        return super().keypress(size, key)
+        self.last_yank = None
+        if command == keymap.KILL:
+            text = self.edit_text[self.edit_pos:]
+            if text:
+                with self.editing():
+                    self.edit_text = self.edit_text[:self.edit_pos]
+                self.ring.kill(text)
+            return None
+        unhandled = super().keypress(size, key)
+        if self.undo_limit and command in (keymap.UNDO, keymap.REDO):
+            # Do not dispatch a screen shortcut when the history is empty.
+            return None
+        return unhandled
+
+    def mouse_event(self, size, event, button, col, row, focus):
+        if urwid.util.is_mouse_press(event) and button == urwid.MouseButton.LEFT:
+            self.last_yank = None
+        return super().mouse_event(size, event, button, col, row, focus)
 
 EDIT_FIELD_ATTR = 'edit-field'
 FOCUSED_EDIT_FIELD_ATTR = 'focused-edit-field'
@@ -424,7 +444,8 @@ class Searchable:
         return is_wide_char(ch, 0) or (len(ch) == 1 and ord(ch) >= 32)
 
     def searchKeypress(self, size, key):
-        if self.search is not None:
+        # Leave the search active when this key undoes an edit or suspends the app.
+        if self.search is not None and key != self.app.suspend_fallback_key:
             if self.searchValidChar(key) or key == 'backspace':
                 if key == 'backspace':
                     self.search = self.search[:-1]

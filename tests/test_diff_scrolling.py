@@ -1,5 +1,6 @@
 # Copyright The Hubtty Authors.
 
+from functools import partial
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock
 
@@ -8,6 +9,7 @@ import urwid
 from urwid.testing import ScriptedScreen
 
 from hubtty import gitrepo, keymap, mywid
+from hubtty.app import App
 from hubtty.view.diff import BaseDiffCommentEdit, BaseDiffLine, BaseFileHeader
 from hubtty.view.side_diff import SideDiffView
 from hubtty.view.unified_diff import UnifiedDiffView
@@ -27,6 +29,7 @@ def diff_view(request, monkeypatch, tmp_path):
     app.config.reviewkeys = {}
     app.header = urwid.Text('Diff')
     app.input_buffer = []
+    app.suspend_fallback_key = None
     app.ring = mywid.KillRing()
     app.loop.screen = ScriptedScreen(size=SIZE)
 
@@ -51,6 +54,37 @@ def diff_view(request, monkeypatch, tmp_path):
     app.db.getSession.return_value = MagicMock()
     app.db.getSession.return_value.__enter__.return_value.getCommit.return_value = commit
     return request.param(app, commit.key)
+
+
+@pytest.fixture
+def suspend_loop(diff_view, monkeypatch):
+    app = diff_view.app
+    app.suspend_fallback_key = 'ctrl z'
+    screen = app.loop.screen
+    monkeypatch.setattr(screen, 'request_suspend', Mock(), raising=False)
+    app.frame = urwid.Frame(body=diff_view)
+    app.loop = urwid.MainLoop(app.frame, screen=screen,
+                              unhandled_input=partial(App.unhandledInput, app))
+    return app.loop
+
+
+def test_ctrl_z_suspends_without_ending_diff_search(diff_view, suspend_loop):
+    view = diff_view
+    suspend_loop.process_input(['ctrl s', *'new '])
+    assert view.search == 'new '
+    results = view.results.copy()
+    assert results
+    view.app.status.update.reset_mock()
+
+    suspend_loop.process_input(['ctrl z'])
+    suspend_loop.screen.request_suspend.assert_called_once_with()
+    assert view.search == 'new '
+    assert view.results == results
+    view.app.status.update.assert_not_called()
+
+    suspend_loop.process_input(['2'])
+    assert view.search == 'new 2'
+    assert 0 < len(view.results) < len(results)
 
 
 def wheel(view, button, row):
