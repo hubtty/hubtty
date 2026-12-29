@@ -20,11 +20,12 @@ from unittest.mock import MagicMock, Mock
 
 import pytest
 import urwid
+from urwid.testing import render_runs, resolve_attr, resolve_runs
 
-from hubtty import config, gitrepo
-from hubtty.view.diff import _comment_header, build_comment_widget
-from hubtty.view.side_diff import SideDiffComment, SideDiffView
-from hubtty.view.unified_diff import UnifiedDiffComment, UnifiedDiffView
+from hubtty import config, gitrepo, markdown, mywid, palette
+from hubtty.view.diff import LineContext, _comment_header, build_comment_widget
+from hubtty.view.side_diff import SideDiffComment, SideDiffCommentEdit, SideDiffView
+from hubtty.view.unified_diff import UnifiedDiffComment, UnifiedDiffCommentEdit, UnifiedDiffView
 
 
 @pytest.fixture
@@ -245,3 +246,34 @@ def test_draft_remains_unbordered(app):
     assert canvas.decoded_text[0].strip() == 'Draft comment'
     assert all(attr != 'comment-border'
                for row in canvas.content() for attr, _, _ in row)
+
+
+@pytest.mark.parametrize('mode', ['side', 'unified'])
+@pytest.mark.parametrize('light', [False, True], ids=['dark', 'light'])
+def test_draft_markdown_inherits_the_editor_background(app, mode, light):
+    app.loop.screen.get_cols_rows.return_value = (100, 35)
+    app.ring = mywid.KillRing()
+    context = LineContext(1, 1, 'file.md', 'file.md', 1, 1)
+    source = ('~~Struck~~ *Italic* **Bold** [Link](https://example.com) `span`\n\n'
+              '- Bulleted\n\n1. Numbered\n\n```python\nprint(1)\n```')
+    md = markdown.Renderer(app)
+    if mode == 'side':
+        editor = SideDiffCommentEdit(app, context, new=source, md=md)
+    else:
+        editor = UnifiedDiffCommentEdit(app, context, gitrepo.NEW, comment=source, md=md)
+
+    # A configured draft color must fill the text as well as the surrounding cells.
+    theme = palette.Palette(palette.LIGHT_PALETTE if light else {}, light=light)
+    theme.update({'draft-comment': ['default', 'dark magenta']})
+    entries = theme.getPalette()
+    runs = resolve_runs(render_runs(editor, (100,)), entries)
+    specs = {text.strip(): attr for row in runs for attr, text in row if text.strip()}
+    for text in ('Struck', 'Italic', 'Bold', 'Link', '•', '1.', 'Bulleted', 'Numbered'):
+        assert specs[text].background == 'dark magenta', text
+    assert specs['Struck'].strikethrough
+    assert specs['Italic'].italics
+    assert specs['Bold'].bold
+    assert specs['Link'].foreground == 'dark blue'
+    # Code uses explicit backgrounds rather than inheriting the draft color.
+    assert specs['span'].background == ('light gray' if light else 'dark gray')
+    assert specs['print'].background == resolve_attr('md-blockcode', entries).background
