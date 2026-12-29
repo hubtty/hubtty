@@ -59,19 +59,13 @@ a diff, press the `toggle diff view` key (`F2` in the default keymap,
 `td` in the vi keymap) to switch between the two layouts at runtime
 without changing the configuration file.
 
-To select terminal text (e.g., to copy to the clipboard), hold Shift
-while dragging.
+To select terminal text for copying to the clipboard, hold Shift while
+dragging. Dragging without Shift in a text field selects text inside
+the editor instead.
 
-In text fields, including inline diff comments, drag the mouse without
-Shift or use Shift with the arrow keys to select text for replacement.
-With a text field focused, use Ctrl+Z to undo and Ctrl+R to redo.
-Each field has its own undo history. The ``undo`` and ``redo`` commands
-can be rebound. Outside text fields, Ctrl+R still refreshes where
-available, and Ctrl+Z retains the terminal's suspend behavior.
-
-Use Alt+B and Alt+F to move by words. Ctrl+W deletes the preceding
-whitespace-delimited word (for example, ``foo/bar`` counts as one word).
-Ctrl+Y can yank the deleted text into the same field or another field.
+By default, Ctrl+Z undoes and Ctrl+R redoes edits in the focused text
+field. Outside text fields, Ctrl+R still refreshes where available.
+See F1 help for more editing shortcuts.
 
 Commit Range Diffs (Interdiff)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

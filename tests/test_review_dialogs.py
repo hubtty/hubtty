@@ -117,8 +117,8 @@ def test_review_actions_after_paste_and_resize(dialog_app, size, action, tabs, u
     app.backScreen.assert_called_once_with()
 
 
-@pytest.mark.parametrize('selection', ['keyboard', 'mouse'])
-def test_review_undo_redo_selection_across_preview_and_resize(dialog_app, selection):
+@pytest.mark.parametrize('selection', ['keyboard', 'drag', 'double click'])
+def test_review_undo_redo_selection_across_preview_and_resize(dialog_app, selection, monkeypatch):
     app, session = dialog_app
     commit = review_commit(session, draft='**Draft** tail')
     pr_view = Mock(app=app)
@@ -132,8 +132,13 @@ def test_review_undo_redo_selection_across_preview_and_resize(dialog_app, select
             press(app, *(['shift left'] * 4))
         else:
             col, row = app.loop.screen.canvases[-1].cursor
-            press(app, ('mouse press', 1, col, row), ('mouse drag', 1, col - 4, row),
-                  ('mouse release', 1, col - 4, row))
+            if selection == 'drag':
+                press(app, ('mouse press', 1, col, row), ('mouse drag', 1, col - 4, row),
+                      ('mouse release', 1, col - 4, row))
+            else:
+                monkeypatch.setattr(mywid, 'monotonic', lambda: 0)
+                click = (('mouse press', 1, col - 2, row), ('mouse release', 1, col - 2, row))
+                press(app, *click, *click)
         assert editor.highlight == (10, 14)
         canvas = app.loop.screen.canvases[-1]
         _, row = canvas.cursor

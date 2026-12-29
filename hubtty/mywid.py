@@ -12,8 +12,10 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
+from time import monotonic
+
 import urwid
-from urwid.str_util import is_wide_char
+from urwid.str_util import is_wide_char, move_next_char, move_prev_char
 from urwid.text_layout import LayoutSegment, calc_coords
 
 from hubtty import keymap
@@ -133,17 +135,23 @@ class KillRing:
         return self.ring[-1]
 
 class MyEdit(urwid.Edit):
+    DOUBLE_CLICK_SECONDS = 0.4
+
     def __init__(self, *args, **kw):
         self.ring = kw.pop('ring', None)
         if not self.ring:
             self.ring = KillRing()
         self.last_yank = None
+        self._press_at = None
+        self._last_click = None
+        self._word_drag = None
         kw.setdefault('undo_limit', 100)
         kw.setdefault('allow_select', True)
         kw.setdefault('select_attr', 'edit-selection')
         super().__init__(*args, kill_buffer=self.ring.ring, **kw)
 
     def keypress(self, size, key):
+        self._press_at = self._last_click = self._word_drag = None
         command = self._command_map[key]
         if command == keymap.YANK:
             self.last_yank = None
@@ -181,9 +189,82 @@ class MyEdit(urwid.Edit):
         return unhandled
 
     def mouse_event(self, size, event, button, col, row, focus):
-        if urwid.util.is_mouse_press(event) and button == urwid.MouseButton.LEFT:
-            self.last_yank = None
-        return super().mouse_event(size, event, button, col, row, focus)
+        press = button == urwid.MouseButton.LEFT and urwid.util.is_mouse_press(event)
+        if press:
+            self.last_yank = self._word_drag = self._press_at = None
+            last_click, self._last_click = self._last_click, None
+        handled = super().mouse_event(size, event, button, col, row, focus)
+        if not handled or not self.allow_select:
+            return handled
+
+        location = (size, col, row)
+        if press:
+            click = (location, self.edit_pos)
+            double = event == 'double mouse press' or (
+                event == 'mouse press' and last_click is not None and last_click[0] == click
+                and monotonic() - last_click[1] <= self.DOUBLE_CLICK_SECONDS
+            )
+            if double and self._startWordDrag(size[0], col, row):
+                return True
+            if event == 'mouse press':
+                self._press_at = location
+        elif event.endswith('mouse release'):
+            if self.highlight is not None and self._word_drag is None:
+                # End the typing run when Urwid commits the character selection.
+                with self.editing():
+                    pass
+            self._word_drag = None
+            if event == 'mouse release' and self._press_at == location and self.highlight is None:
+                self._last_click = ((location, self.edit_pos), monotonic())
+            self._press_at = None
+        elif event.endswith('mouse drag'):
+            self._press_at = None
+        return handled
+
+    def _startWordDrag(self, maxcol, col, row):
+        start_col, start_row = self.position_coords(maxcol, 0)
+        if self.mask is not None or (row, col) < (start_row, start_col):
+            return False
+        bounds = self._wordBounds(self.edit_pos)
+        if bounds is None:
+            return False
+        self._word_drag = bounds
+        # Replacing the selection must not join the previous typing run.
+        with self.editing():
+            self.highlight = bounds
+        return True
+
+    def _drag_range(self):
+        # Let Urwid manage capture and cleanup, but snap the range to words.
+        if self._word_drag is None or self._select_anchor is None:
+            return super()._drag_range()
+        start, end = self._word_drag
+        pos = self.edit_pos
+        if pos < start:
+            bounds = self._wordBounds(pos)
+            start = bounds[0] if bounds else pos
+        elif pos >= end:
+            bounds = self._wordBounds(pos)
+            end = bounds[1] if bounds else pos
+        return start, end
+
+    def _wordBounds(self, pos):
+        text = self.edit_text
+        start = end = pos
+
+        def is_word(pos):
+            return text[pos:pos + 1].isalnum() or text[pos:pos + 1] in ('_', b'_')
+
+        if start >= len(text) or not is_word(start):
+            return
+        while start:
+            prev = move_prev_char(text, 0, start)
+            if not is_word(prev):
+                break
+            start = prev
+        while end < len(text) and is_word(end):
+            end = move_next_char(text, end, len(text))
+        return start, end
 
 EDIT_FIELD_ATTR = 'edit-field'
 FOCUSED_EDIT_FIELD_ATTR = 'focused-edit-field'
