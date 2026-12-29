@@ -31,7 +31,6 @@ from hubtty.generated import GeneratedFileFilter
 from hubtty.view.diff import apply_commentlinks
 from hubtty.view import side_diff as view_side_diff
 from hubtty.view import unified_diff as view_unified_diff
-from hubtty.view import mouse_scroll_decorator
 import hubtty.view
 
 class EditLabelsDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
@@ -1035,7 +1034,6 @@ class PullRequestListBox(urwid.ListBox):
         return super().keypress(size, key)
 
 
-@mouse_scroll_decorator.ScrollByWheel
 class PullRequestView(urwid.WidgetWrap):
     def getCommands(self):
         return [
@@ -1107,7 +1105,7 @@ class PullRequestView(urwid.WidgetWrap):
         }
 
     def __init__(self, app, pr_key):
-        super().__init__(urwid.Pile([]))
+        super().__init__(mywid.ListBoxPile([]))
         self.log = logging.getLogger('hubtty.view.pull_request')
         self.app = app
         self.pr_key = pr_key
@@ -1156,7 +1154,7 @@ class PullRequestView(urwid.WidgetWrap):
         self.results = mywid.HyperText('') # because it scrolls better than a table
         self.grid = urwid.GridFlow([pr_info, self.pr_description, votes, self.results],
                                      cell_width=80, h_sep=2, v_sep=1, align='left')
-        self.listbox = PullRequestListBox(urwid.SimpleFocusListWalker([]))
+        self.listbox = PullRequestListBox(urwid.SimpleFocusListWalker([]), wheel='view')
         self._w.contents.append((self.app.header, ('pack', 1)))
         self._w.contents.append((urwid.Divider(), ('pack', 1)))
         self._w.contents.append((self.listbox, ('weight', 1)))

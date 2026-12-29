@@ -23,7 +23,6 @@ from hubtty import keymap
 from hubtty import mywid
 from hubtty import sync
 from hubtty.view import pull_request as view_pr
-from hubtty.view import mouse_scroll_decorator
 import hubtty.view
 
 
@@ -291,7 +290,6 @@ class PullRequestListHeader(urwid.WidgetWrap, PullRequestListColumns):
         self.updateColumns()
 
 
-@mouse_scroll_decorator.ScrollByWheel
 class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
     required_columns = {'Number', 'Title', 'Updated'}
     # FIXME(masayukig): Disable 'Size' column when configured
@@ -364,7 +362,7 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
 
     def __init__(self, app, query, query_desc=None, repository_key=None,
                  unreviewed=False, sort_by=None, reverse=None):
-        super().__init__(urwid.Pile([]))
+        super().__init__(mywid.ListBoxPile([]))
         self.log = logging.getLogger('hubtty.view.pull_request_list')
         self.searchInit()
         self.app = app
@@ -378,7 +376,7 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
                 colinfo.name not in self.optional_columns):
                 self.enabled_columns.add(colinfo.name)
         self.disabled_columns = set()
-        self.listbox = urwid.ListBox(urwid.SimpleFocusListWalker([]))
+        self.listbox = urwid.ListBox(urwid.SimpleFocusListWalker([]), wheel='view')
         self.repository_key = repository_key
         if 'Repository' not in self.required_columns and repository_key is not None:
             self.enabled_columns.discard('Repository')

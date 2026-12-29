@@ -285,7 +285,7 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
 
     def __init__(self, app, new_commit_key, old_commit_key=None,
                  base_sha=None):
-        super().__init__(urwid.Pile([]))
+        super().__init__(mywid.ListBoxPile([]))
         self.log = logging.getLogger('hubtty.view.diff')
         self.app = app
         self.old_commit_key = old_commit_key
@@ -688,10 +688,6 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
         #TODO
         pass
 
-    def _listBoxSize(self, size, focus):
-        # The list is the last row in the pile, below both headers.
-        return self._w.get_rows_sizes(size, focus)[2][-1]
-
     def getContextAtTop(self, size, focus=True):
         middle, top, _ = self.listbox.calculate_visible(size, focus)
         if top and top[1]:
@@ -724,7 +720,7 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
             key = super().keypress(size, key)
         keys = self.app.input_buffer + [key]
         commands = self.app.config.keymap.getCommands(keys)
-        self._afterInput(self._listBoxSize(size, True), old_focus,
+        self._afterInput(self._w.listbox_size(size, True), old_focus,
                          closing=keymap.PREV_SCREEN in commands)
         if keymap.NEXT_COMMIT in commands:
             if not self._multi_commit:
@@ -758,15 +754,8 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
 
     def mouse_event(self, size, event, button, x, y, focus):
         old_focus = self.listbox.focus
-        list_size = self._listBoxSize(size, focus)
-        list_top = size[1] - list_size[1]
-        if (urwid.util.is_mouse_press(event) and
-                button in (urwid.MouseButton.WHEEL_UP, urwid.MouseButton.WHEEL_DOWN) and y < list_top):
-            # The fixed headers scroll the diff, not the header widgets.
-            handled = bool(list_size[1]) and self.listbox.mouse_event(list_size, event, button, x, 0, focus)
-        else:
-            handled = super().mouse_event(size, event, button, x, y, focus)
-        self._afterInput(list_size, old_focus, focus=focus)
+        handled = super().mouse_event(size, event, button, x, y, focus)
+        self._afterInput(self._w.listbox_size(size, focus), old_focus, focus=focus)
         return handled
 
     def makeCommentEdit(self, edit):

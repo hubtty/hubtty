@@ -17,7 +17,6 @@ from urwid.str_util import is_wide_char
 from urwid.text_layout import LayoutSegment, calc_coords
 
 from hubtty import keymap
-from hubtty.view import mouse_scroll_decorator
 
 GLOBAL_HELP = (
     (keymap.HELP,
@@ -43,6 +42,23 @@ GLOBAL_HELP = (
     )
 
 NAVIGATION_TARGET = 'hubtty navigation'
+
+
+class ListBoxPile(urwid.Pile):
+    """Place fixed headers above a ListBox that fills the remaining rows."""
+
+    def listbox_size(self, size, focus):
+        return self.get_rows_sizes(size, focus)[2][-1]
+
+    def mouse_event(self, size, event, button, col, row, focus):
+        if urwid.util.is_mouse_press(event) and button in (urwid.MouseButton.WHEEL_UP, urwid.MouseButton.WHEEL_DOWN):
+            list_size = self.listbox_size(size, focus)
+            if row < size[1] - list_size[1]:
+                if not list_size[1]:
+                    return False
+                listbox, _ = self.contents[-1]
+                return listbox.mouse_event(list_size, event, button, col, 0, focus)
+        return super().mouse_event(size, event, button, col, row, focus)
 
 
 def mark_navigation_target(canvas, row, target, last_row=None):
@@ -263,7 +279,6 @@ class SystemMessage(urwid.WidgetWrap, LineBoxTitlePropertyMixin):
         w = urwid.Filler(urwid.Text(message, align='center'))
         super().__init__(urwid.LineBox(w, 'System Message'))
 
-@mouse_scroll_decorator.ScrollByWheel
 class ButtonDialog(urwid.WidgetWrap, LineBoxTitlePropertyMixin):
     def __init__(self, title, message, entry_prompt=None,
                  entry_text='', buttons=[], ring=None):
@@ -280,8 +295,19 @@ class ButtonDialog(urwid.WidgetWrap, LineBoxTitlePropertyMixin):
             self.entry = None
         rows.append(urwid.Divider())
         rows.append(button_columns)
-        listbox = urwid.ListBox(rows)
-        super().__init__(urwid.LineBox(listbox, title))
+        self.listbox = urwid.ListBox(rows, wheel='view')
+        super().__init__(urwid.LineBox(self.listbox, title))
+
+    def mouse_event(self, size, event, button, col, row, focus):
+        if urwid.util.is_mouse_press(event) and button in (urwid.MouseButton.WHEEL_UP, urwid.MouseButton.WHEEL_DOWN):
+            # The LineBox border occupies one cell on each side of the list.
+            cols, rows = size[0] - 2, size[1] - 2
+            if cols < 1 or rows < 1:
+                return False
+            return self.listbox.mouse_event((cols, rows), event, button,
+                                            min(max(col - 1, 0), cols - 1),
+                                            min(max(row - 1, 0), rows - 1), focus)
+        return super().mouse_event(size, event, button, col, row, focus)
 
 class LineEditDialog(ButtonDialog):
     signals = ['save', 'cancel']
