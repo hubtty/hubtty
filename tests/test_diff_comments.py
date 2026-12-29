@@ -232,11 +232,12 @@ def test_reply_starting_with_fenced_code_keeps_header_and_border(app):
         b'    Alice (2026-07-07 14:13):', b'    ```python', b'    print(1)', b'    ```',
     ]
     rows = list(canvas.content())
-    assert ('pr-message-own-name', None, b'Alice') in rows[0]
-    assert ('pr-message-own-header', None, b' (2026-07-07 14:13)') in rows[0]
+    assert (urwid.LayeredAttr('pr-message-own-name', 'comment'), None, b'Alice') in rows[0]
+    assert (urwid.LayeredAttr('pr-message-own-header', 'comment'), None, b' (2026-07-07 14:13)') in rows[0]
     assert all(row[1] == ('comment-border', None, b' ') for row in rows)
-    assert ('syn-builtin-on-md-blockcode', None, b'print') in rows[2]
-    assert all(row[-1][0] == 'md-blockcode' for row in rows[1:])
+    builtin = urwid.LayeredAttr('syn-builtin-on-md-blockcode', 'md-blockcode', 'comment')
+    assert (builtin, None, b'print') in rows[2]
+    assert all(row[-1][0] == urwid.LayeredAttr('md-blockcode', 'comment') for row in rows[1:])
 
 
 def test_draft_remains_unbordered(app):

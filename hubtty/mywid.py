@@ -13,6 +13,7 @@
 # under the License.
 
 import urwid
+from urwid.str_util import is_wide_char
 from urwid.text_layout import LayoutSegment, calc_coords
 
 from hubtty import keymap
@@ -427,7 +428,7 @@ class Searchable:
         self.current_result = 0
 
     def searchValidChar(self, ch):
-        return urwid.util.is_wide_char(ch, 0) or (len(ch) == 1 and ord(ch) >= 32)
+        return is_wide_char(ch, 0) or (len(ch) == 1 and ord(ch) >= 32)
 
     def searchKeypress(self, size, key):
         if self.search is not None:

@@ -30,7 +30,7 @@ Console-based GitHub code review TUI. Entrypoint: `hubtty/app.py:main`.
 
 New files should include the copyright header: `# Copyright The Hubtty Authors.`
 
-Match existing code style. Flake8 config (`.flake8`) ignores all W/E rules -- only pyflakes errors matter. No auto-formatter enforced. Python >=3.10; `match/case` syntax is used.
+Match existing code style. Flake8 config (`.flake8`) ignores all W/E rules -- only pyflakes errors matter. No auto-formatter enforced. Python >=3.11; `match/case` syntax is used.
 
 ## Database
 

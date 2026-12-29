@@ -47,7 +47,8 @@ def wrapped_description():
 
 
 def visible_focus(canvas, label, attr='focused-link'):
-    return any((attr, None, label) in row for row in canvas.content())
+    return any((style.layers[0] if isinstance(style, urwid.LayeredAttr) else style) == attr
+               and text == label for row in canvas.content() for style, _, text in row)
 
 
 def step_to_focus(box, size, key, label, attr='focused-link'):
