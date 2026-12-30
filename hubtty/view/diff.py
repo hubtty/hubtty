@@ -715,6 +715,16 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
         if self.searchKeypress(size, key):
             return None
 
+        if key == self.app.suspend_fallback_key:
+            # Let an inline editor undo before falling back to terminal suspend.
+            old_focus = self.listbox.focus
+            if (not self.app.input_buffer and self._w.focus is self.listbox
+                    and isinstance(old_focus, BaseDiffCommentEdit)):
+                key = super().keypress(size, key)
+                if key is None:
+                    self._afterInput(self._w.listbox_size(size, True), old_focus)
+            return key
+
         old_focus = self.listbox.focus
         if not self.app.input_buffer:
             key = super().keypress(size, key)

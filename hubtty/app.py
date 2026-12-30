@@ -412,7 +412,7 @@ class App:
         if not has_subscribed_repositories:
             self.welcome()
 
-        self.loop.screen.tty_signal_keys(start='undefined', stop='undefined')
+        self._configureTerminalKeys()
         if os.environ.get('COLORTERM') in ('truecolor', '24bit'):
             self.loop.screen.set_terminal_properties(colors=2**24)
         elif ('256color' in os.environ.get('TERM', '')
@@ -436,6 +436,19 @@ class App:
             self.sync_thread = None
             self.sync.offline = True
             self.status.update(offline=True)
+
+    def _configureTerminalKeys(self):
+        screen = self.loop.screen
+        signal_keys = screen.tty_signal_keys()
+        self.suspend_fallback_key = None
+        if (signal_keys is not None and signal_keys[-1] == b'\x1a'
+                and any('ctrl z' in self.config.keymap.getKeys(command)
+                        for command in (keymap.UNDO, keymap.REDO))):
+            self.suspend_fallback_key = 'ctrl z'
+        # Let the focused widget handle Ctrl+Z before falling back to suspend.
+        screen.tty_signal_keys(start='undefined', stop='undefined',
+                               susp='undefined' if self.suspend_fallback_key else None,
+                               keep=True)
 
     def registerPaletteEntry(self, label_id, label_color):
         name = "label_" + str(label_id)
@@ -938,6 +951,9 @@ class App:
         return keys
 
     def unhandledInput(self, key):
+        if key == self.suspend_fallback_key:
+            self.loop.screen.request_suspend()
+            return
         # get commands from buffer
         keys = self.input_buffer + [key]
         commands = self.config.keymap.getCommands(keys)

@@ -1,11 +1,14 @@
 # Copyright The Hubtty Authors.
 
+from functools import partial
 from unittest.mock import Mock
 
 import pytest
 import urwid
+from urwid.testing import ScriptedScreen
 
-from hubtty import mywid
+from hubtty import keymap, mywid
+from hubtty.app import App
 from hubtty.view.pull_request import PullRequestView
 from hubtty.view.pull_request_list import PullRequestListView
 from hubtty.view.repository_list import RepositoryListView
@@ -19,15 +22,22 @@ def wheel(widget, button, row, col=20):
     return widget.mouse_event(SIZE, 'mouse press', button, col, row, True)
 
 
-@pytest.mark.parametrize('view_class', [RepositoryListView, PullRequestListView], ids=['repos', 'prs'])
-def test_list_wheel_scrolls_over_header_and_rows_without_keyboard_input(monkeypatch, view_class):
+@pytest.fixture(params=[RepositoryListView, PullRequestListView], ids=['repos', 'prs'])
+def list_view(monkeypatch, request):
+    view_class = request.param
     app = mock_app()
     app.header = urwid.Text('Header')
-    app.input_buffer = ['pending']
+    app.input_buffer = []
     app.config.size_column = {'type': 'disabled'}
     app.config.pr_list_options = {'sort-by': 'number', 'reverse': False}
     monkeypatch.setattr(view_class, 'refresh', lambda self: None)
-    view = view_class(app, 'state:open') if view_class is PullRequestListView else view_class(app)
+    return view_class(app, 'state:open') if view_class is PullRequestListView else view_class(app)
+
+
+def test_list_wheel_scrolls_over_header_and_rows_without_keyboard_input(list_view):
+    view = list_view
+    app = view.app
+    app.input_buffer = ['pending']
     activate = Mock()
     view.listbox.body.extend(urwid.Button(f'Row {i:02d}', on_press=activate) for i in range(25))
     view.listbox.focus_position = 3
@@ -52,6 +62,35 @@ def test_list_wheel_scrolls_over_header_and_rows_without_keyboard_input(monkeypa
     view.keypress.assert_not_called()
     activate.assert_not_called()
     assert app.input_buffer == ['pending']
+
+
+def test_ctrl_z_suspends_without_ending_list_search(list_view, monkeypatch):
+    view = list_view
+    app = view.app
+    app.config.keymap = keymap.KeyMap({})
+    view.title = 'Results'
+    view.listbox.body.extend(mywid.SearchableText(text) for text in ('match one', 'match two'))
+    screen = ScriptedScreen(size=SIZE)
+    monkeypatch.setattr(screen, 'tty_signal_keys',
+                        Mock(return_value=(b'\x03', b'\x1c', b'\x11', b'\x13', b'\x1a')), raising=False)
+    monkeypatch.setattr(screen, 'request_suspend', Mock(), raising=False)
+    app.loop = urwid.MainLoop(view, screen=screen, unhandled_input=partial(App.unhandledInput, app))
+    App._configureTerminalKeys(app)
+
+    app.loop.process_input(['ctrl s', *'match '])
+    assert view.search == 'match '
+    assert view.results == [0, 1]
+    app.status.update.reset_mock()
+
+    app.loop.process_input(['ctrl z'])
+    screen.request_suspend.assert_called_once_with()
+    assert view.search == 'match '
+    assert view.results == [0, 1]
+    app.status.update.assert_not_called()
+
+    app.loop.process_input(['t'])
+    assert view.search == 'match t'
+    assert view.results == [1]
 
 
 def test_pr_detail_wheel_reveals_markdown_without_activating_it(monkeypatch):

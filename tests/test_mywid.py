@@ -12,20 +12,20 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
-"""Tests for hubtty.mywid.GrowingEditBox and hubtty.mywid.FixedOverlay."""
+"""Tests for editor widgets and overlays."""
 
+import pytest
 import urwid
 
+from hubtty import keymap
 from hubtty import markdown
 from hubtty import mywid
 
 
-class FakeRing:
-    def kill(self, text):
-        pass
-
-    def yank(self, repeat=False):
-        return None
+@pytest.fixture
+def editor_keymap(monkeypatch):
+    monkeypatch.setattr(urwid.command_map, '_command', urwid.command_map._command.copy())
+    keymap.KeyMap({}).updateCommandMap()
 
 
 class FakeScreen:
@@ -60,8 +60,149 @@ class StubRenderer:
 
 
 def make_edit(text=''):
-    return mywid.MyEdit('Message: \n', edit_text=text, multiline=True,
-                        ring=FakeRing())
+    return mywid.MyEdit('Message: \n', edit_text=text, multiline=True)
+
+
+def test_ctrl_w_kills_a_whitespace_delimited_word_and_undoes(editor_keymap):
+    ring = mywid.KillRing()
+    text = 'alpha foo/bar  tail'
+    entry = mywid.MyEdit(edit_text=text, edit_pos=text.index('tail'), ring=ring)
+    size = (40,)
+
+    assert entry.keypress(size, 'ctrl w') is None
+    assert entry.edit_text == 'alpha tail'
+    assert entry.edit_pos == len('alpha ')
+    entry.keypress(size, 'ctrl z')
+    assert entry.edit_text == text
+    assert entry.edit_pos == text.index('tail')
+    entry.keypress(size, 'ctrl r')
+    assert entry.edit_text == 'alpha tail'
+
+    other = mywid.MyEdit(ring=ring)
+    other.keypress(size, 'ctrl y')
+    assert other.edit_text == 'foo/bar  '
+    assert entry.edit_text == 'alpha tail'
+
+
+def test_yank_pop_postchange_observes_final_caret(editor_keymap):
+    ring = mywid.KillRing()
+    ring.kill('long ')
+    ring.kill('a ')
+    entry = mywid.MyEdit(edit_text='one three', edit_pos=4, ring=ring)
+    size = (40,)
+    entry.keypress(size, 'ctrl y')
+    assert entry.edit_text == 'one a three'
+
+    changes = []
+
+    def record_change(widget, old_text):
+        changes.append((widget.edit_text, widget.edit_pos))
+
+    urwid.connect_signal(entry, 'postchange', record_change)
+    entry.keypress(size, 'meta y')
+
+    assert changes == [('one long three', len('one long '))]
+
+
+def test_alt_b_and_f_move_by_words_and_extend_selection(editor_keymap):
+    entry = mywid.MyEdit(edit_text='one two three')
+    size = (40,)
+    for pos in (8, 4, 0, 0):
+        assert entry.keypress(size, 'meta b') is None
+        assert entry.edit_pos == pos
+    assert entry.keypress(size, 'meta f') is None
+    assert entry.edit_pos == 3
+    assert entry.keypress(size, 'shift meta f') is None
+    assert entry.highlight == (3, 7)
+    assert entry.edit_text == 'one two three'
+
+
+@pytest.mark.parametrize(('clicks', 'times', 'selected'), [
+    ((5, 5), (0, 0.2), 'cafe\u0301_two'),
+    ((5, 5), (0, 0.5), ''),
+    ((5, 6), (0, 0.2), ''),
+    ((3, 3), (0, 0.2), ''),  # Whitespace
+])
+def test_editor_double_click_uses_two_clicks_at_the_same_location(monkeypatch, clicks, times, selected):
+    now = 0
+    monkeypatch.setattr(mywid, 'monotonic', lambda: now)
+    entry = mywid.MyEdit(edit_text='one cafe\u0301_two three')
+    for col, now in zip(clicks, times):
+        assert entry.mouse_event((40,), 'mouse press', 1, col, 0, True)
+        assert entry.mouse_event((40,), 'mouse release', 1, col, 0, True)
+    assert entry.selected_text == selected
+    if selected:
+        entry.keypress((40,), 'X')
+        assert entry.edit_text == 'one X three'
+        assert entry.undo()
+        assert entry.edit_text == 'one cafe\u0301_two three'
+
+
+@pytest.mark.parametrize('release_button', [urwid.MouseButton.LEFT, urwid.MouseButton.UNKNOWN])
+@pytest.mark.parametrize(('drag_col', 'drag_row', 'selected'), [
+    (1, 0, 'alpha bravo'),
+    (1, 1, 'bravo\ncharlie'),
+])
+def test_editor_double_click_selects_on_press_and_drags_by_word(monkeypatch, drag_col, drag_row,
+                                                              selected, release_button):
+    now = 0
+    monkeypatch.setattr(mywid, 'monotonic', lambda: now)
+    entry = mywid.MyEdit(edit_text='alpha bravo\ncharlie delta', multiline=True)
+    size = (40,)
+    assert entry.mouse_event(size, 'mouse press', 1, 7, 0, True)
+    assert entry.mouse_event(size, 'mouse release', 1, 7, 0, True)
+    assert entry.highlight is None
+    now = 0.2
+    assert entry.mouse_event(size, 'mouse press', 1, 7, 0, True)
+    assert entry.selected_text == 'bravo'
+    assert not entry.mouse_event(size, 'mouse release', urwid.MouseButton.RIGHT, 7, 0, True)
+    assert entry.mouse_event(size, 'mouse drag', 1, drag_col, drag_row, True)
+    assert entry._drag_range() == (entry.edit_text.index(selected),
+                                   entry.edit_text.index(selected) + len(selected))
+    # Holding the second press past the double-click interval must not cancel the drag.
+    now = 1
+    assert entry.mouse_event(size, 'mouse release', release_button, drag_col, drag_row, True)
+    assert entry.selected_text == selected
+
+
+def test_editor_undo_restores_a_recently_typed_word_after_replacement(monkeypatch):
+    monkeypatch.setattr(mywid, 'monotonic', lambda: 0)
+    entry = mywid.MyEdit()
+    for key in 'draft':
+        entry.keypress((40,), key)
+    for event in ('mouse press', 'mouse release') * 2:
+        entry.mouse_event((40,), event, 1, 2, 0, True)
+    assert entry.selected_text == 'draft'
+    entry.keypress((40,), 'X')
+    assert entry.edit_text == 'X'
+    assert entry.undo()
+    assert entry.edit_text == 'draft'
+
+
+def test_editor_undo_separates_character_drag_replacement_from_typing():
+    entry = mywid.MyEdit()
+    size = (40,)
+    for key in 'draft':
+        entry.keypress(size, key)
+
+    assert entry.mouse_event(size, 'mouse press', 1, 2, 0, True)
+    assert entry.mouse_event(size, 'mouse drag', 1, 5, 0, True)
+    assert entry.mouse_event(size, 'mouse release', 1, 5, 0, True)
+    assert entry.selected_text == 'aft'
+    entry.keypress(size, 'X')
+    assert entry.edit_text == 'drX'
+    assert entry.undo()
+    assert entry.edit_text == 'draft'
+    assert entry.undo()
+    assert entry.edit_text == ''
+
+
+def test_editor_handles_an_explicit_double_click_but_does_not_select_a_caption():
+    entry = mywid.MyEdit('Label: ', 'alpha beta')
+    assert entry.mouse_event((40,), 'double mouse press', 1, 1, 0, True)
+    assert entry.highlight is None
+    assert entry.mouse_event((40,), 'double mouse press', 1, 9, 0, True)
+    assert entry.selected_text == 'alpha'
 
 
 class TestGrowingEditBoxSizing:

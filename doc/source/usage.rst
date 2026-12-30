@@ -59,8 +59,13 @@ a diff, press the `toggle diff view` key (`F2` in the default keymap,
 `td` in the vi keymap) to switch between the two layouts at runtime
 without changing the configuration file.
 
-To select text (e.g., to copy to the clipboard), hold Shift while
-selecting the text.
+To select terminal text for copying to the clipboard, hold Shift while
+dragging. Dragging without Shift in a text field selects text inside
+the editor instead.
+
+By default, Ctrl+Z undoes and Ctrl+R redoes edits in the focused text
+field. Outside text fields, Ctrl+R still refreshes where available.
+See F1 help for more editing shortcuts.
 
 Commit Range Diffs (Interdiff)
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

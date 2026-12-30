@@ -12,8 +12,10 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
+from time import monotonic
+
 import urwid
-from urwid.str_util import is_wide_char
+from urwid.str_util import is_wide_char, move_next_char, move_prev_char
 from urwid.text_layout import LayoutSegment, calc_coords
 
 from hubtty import keymap
@@ -33,12 +35,22 @@ GLOBAL_HELP = (
      "List held pull requests"),
     (keymap.SYNC_TASKS,
      "Show sync task queue"),
+    (keymap.UNDO,
+     "Undo last edit (editing)"),
+    (keymap.REDO,
+     "Redo last edit (editing)"),
     (keymap.KILL,
      "Kill to end of line (editing)"),
     (keymap.YANK,
      "Yank from kill ring (editing)"),
     (keymap.YANK_POP,
      "Replace previous yank from kill ring (editing)"),
+    (keymap.DELETE_SPACE_WORD_LEFT,
+     "Kill the preceding whitespace-delimited word (editing)"),
+    (keymap.WORD_LEFT,
+     "Move backward one word (editing)"),
+    (keymap.WORD_RIGHT,
+     "Move forward one word (editing)"),
     )
 
 NAVIGATION_TARGET = 'hubtty navigation'
@@ -123,37 +135,136 @@ class KillRing:
         return self.ring[-1]
 
 class MyEdit(urwid.Edit):
+    DOUBLE_CLICK_SECONDS = 0.4
+
     def __init__(self, *args, **kw):
         self.ring = kw.pop('ring', None)
         if not self.ring:
             self.ring = KillRing()
         self.last_yank = None
-        super().__init__(*args, **kw)
+        self._press_at = None
+        self._last_click = None
+        self._word_drag = None
+        kw.setdefault('undo_limit', 100)
+        kw.setdefault('allow_select', True)
+        kw.setdefault('select_attr', 'edit-selection')
+        super().__init__(*args, kill_buffer=self.ring.ring, **kw)
 
     def keypress(self, size, key):
-        if self._command_map[key] == keymap.YANK:
+        self._press_at = self._last_click = self._word_drag = None
+        command = self._command_map[key]
+        if command == keymap.YANK:
+            self.last_yank = None
             text = self.ring.yank()
             if text:
-                self.last_yank = (self.edit_pos, self.edit_pos+len(text))
-                self.insert_text(text)
-            return
-        if self._command_map[key] == keymap.YANK_POP:
+                start = self.highlight[0] if self.highlight else self.edit_pos
+                with self.editing():
+                    self.insert_text(text)
+                self.last_yank = (start, start + len(text))
+            return None
+        if command == keymap.YANK_POP:
             if not self.last_yank:
-                return
+                return None
             text = self.ring.yank(True)
             if text:
-                self.edit_text = (self.edit_text[:self.last_yank[0]] +
-                                  self.edit_text[self.last_yank[1]:])
-                self.last_yank = (self.edit_pos, self.edit_pos+len(text))
-                self.insert_text(text)
-            return
-        self.last_yank = None
-        if self._command_map[key] == keymap.KILL:
-            text = self.edit_text[self.edit_pos:]
-            self.edit_text = self.edit_text[:self.edit_pos]
-            self.ring.kill(text)
+                start, end = self.last_yank
+                with self.editing():
+                    self.set_edit_text(self.edit_text[:start] + text + self.edit_text[end:],
+                                       edit_pos=start + len(text))
+                self.last_yank = (start, start + len(text))
             return None
-        return super().keypress(size, key)
+        self.last_yank = None
+        if command == keymap.KILL:
+            text = self.edit_text[self.edit_pos:]
+            if text:
+                with self.editing():
+                    self.edit_text = self.edit_text[:self.edit_pos]
+                self.ring.kill(text)
+            return None
+        unhandled = super().keypress(size, key)
+        if command in (keymap.UNDO, keymap.REDO, keymap.DELETE_SPACE_WORD_LEFT,
+                       keymap.WORD_LEFT, keymap.WORD_RIGHT):
+            # Keep editor shortcuts local even when there is nothing to do.
+            return None
+        return unhandled
+
+    def mouse_event(self, size, event, button, col, row, focus):
+        press = button == urwid.MouseButton.LEFT and urwid.util.is_mouse_press(event)
+        if press:
+            self.last_yank = self._word_drag = self._press_at = None
+            last_click, self._last_click = self._last_click, None
+        handled = super().mouse_event(size, event, button, col, row, focus)
+        if not handled or not self.allow_select:
+            return handled
+
+        location = (size, col, row)
+        if press:
+            click = (location, self.edit_pos)
+            double = event == 'double mouse press' or (
+                event == 'mouse press' and last_click is not None and last_click[0] == click
+                and monotonic() - last_click[1] <= self.DOUBLE_CLICK_SECONDS
+            )
+            if double and self._startWordDrag(size[0], col, row):
+                return True
+            if event == 'mouse press':
+                self._press_at = location
+        elif event.endswith('mouse release'):
+            if self.highlight is not None and self._word_drag is None:
+                # End the typing run when Urwid commits the character selection.
+                with self.editing():
+                    pass
+            self._word_drag = None
+            if event == 'mouse release' and self._press_at == location and self.highlight is None:
+                self._last_click = ((location, self.edit_pos), monotonic())
+            self._press_at = None
+        elif event.endswith('mouse drag'):
+            self._press_at = None
+        return handled
+
+    def _startWordDrag(self, maxcol, col, row):
+        start_col, start_row = self.position_coords(maxcol, 0)
+        if self.mask is not None or (row, col) < (start_row, start_col):
+            return False
+        bounds = self._wordBounds(self.edit_pos)
+        if bounds is None:
+            return False
+        self._word_drag = bounds
+        # Replacing the selection must not join the previous typing run.
+        with self.editing():
+            self.highlight = bounds
+        return True
+
+    def _drag_range(self):
+        # Let Urwid manage capture and cleanup, but snap the range to words.
+        if self._word_drag is None or self._select_anchor is None:
+            return super()._drag_range()
+        start, end = self._word_drag
+        pos = self.edit_pos
+        if pos < start:
+            bounds = self._wordBounds(pos)
+            start = bounds[0] if bounds else pos
+        elif pos >= end:
+            bounds = self._wordBounds(pos)
+            end = bounds[1] if bounds else pos
+        return start, end
+
+    def _wordBounds(self, pos):
+        text = self.edit_text
+        start = end = pos
+
+        def is_word(pos):
+            return text[pos:pos + 1].isalnum() or text[pos:pos + 1] in ('_', b'_')
+
+        if start >= len(text) or not is_word(start):
+            return
+        while start:
+            prev = move_prev_char(text, 0, start)
+            if not is_word(prev):
+                break
+            start = prev
+        while end < len(text) and is_word(end):
+            end = move_next_char(text, end, len(text))
+        return start, end
 
 EDIT_FIELD_ATTR = 'edit-field'
 FOCUSED_EDIT_FIELD_ATTR = 'focused-edit-field'
@@ -424,7 +535,8 @@ class Searchable:
         return is_wide_char(ch, 0) or (len(ch) == 1 and ord(ch) >= 32)
 
     def searchKeypress(self, size, key):
-        if self.search is not None:
+        # Leave the search active when this key undoes an edit or suspends the app.
+        if self.search is not None and key != self.app.suspend_fallback_key:
             if self.searchValidChar(key) or key == 'backspace':
                 if key == 'backspace':
                     self.search = self.search[:-1]

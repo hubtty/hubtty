@@ -32,6 +32,11 @@ ACTIVATE = urwid.ACTIVATE
 KILL = 'kill'
 YANK = 'yank'
 YANK_POP = 'yank pop'
+UNDO = 'undo'
+REDO = 'redo'
+WORD_LEFT = 'cursor word left'
+WORD_RIGHT = 'cursor word right'
+DELETE_SPACE_WORD_LEFT = 'delete space word left'
 PREV_SCREEN = 'previous screen'
 TOP_SCREEN = 'top screen'
 HELP = 'help'
@@ -101,6 +106,11 @@ DEFAULT_KEYMAP = {
     KILL: 'ctrl k',
     YANK: 'ctrl y',
     YANK_POP: 'meta y',
+    UNDO: 'ctrl z',
+    REDO: 'ctrl r',
+    WORD_LEFT: 'meta b',
+    WORD_RIGHT: 'meta f',
+    DELETE_SPACE_WORD_LEFT: 'ctrl w',
 
     PREV_SCREEN: 'esc',
     TOP_SCREEN: 'meta home',
@@ -197,6 +207,11 @@ URWID_COMMANDS = frozenset((
     KILL,
     YANK,
     YANK_POP,
+    UNDO,
+    REDO,
+    WORD_LEFT,
+    WORD_RIGHT,
+    DELETE_SPACE_WORD_LEFT,
 ))
 
 FORMAT_SUBS = (

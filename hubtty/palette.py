@@ -142,6 +142,7 @@ DEFAULT_PALETTE={
     'focused-collapsible-title': ['light cyan,standout', ''],
     'edit-field': ['default', ''],
     'focused-edit-field': ['default', 'dark gray'],
+    'edit-selection': ['default,standout', ''],
     }
 
 # A delta from the default palette
