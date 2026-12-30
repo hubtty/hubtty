@@ -12,11 +12,13 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
+import re
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 import urwid
+from urwid.str_util import calc_width
 
 from hubtty import mywid
 from hubtty.markdown import Renderer
@@ -231,7 +233,8 @@ def test_enter_activates_wrapped_button_with_visible_continuation():
     activated.assert_called_once_with(button)
 
 
-def test_expanded_commit_arrows_reveal_all_files_before_moving_focus():
+@pytest.mark.parametrize('width', [32, 80])
+def test_expanded_commit_arrows_reveal_all_files_before_moving_focus(width):
     app = mock_app()
     app.config.hide_generated_files = False
     pr_view = Mock()
@@ -243,7 +246,7 @@ def test_expanded_commit_arrows_reveal_all_files_before_moving_focus():
                              pull_request=pr, files=files)
     row = CommitRow(app, pr_view, None, commit, expanded=True)
     box = PullRequestListBox([row])
-    size = (80, HEIGHT)
+    size = (width, HEIGHT)
     assert visible_focus(box.render(size, focus=True), b' Commit title', 'focused-commit-name')
 
     seen = step_to_focus(box, size, 'down', b'Diff', 'focused-commit-button')
@@ -253,6 +256,46 @@ def test_expanded_commit_arrows_reveal_all_files_before_moving_focus():
 
     seen = step_to_focus(box, size, 'up', b' Commit title', 'focused-commit-name')
     assert all(any(path.encode() in line for line in seen) for path in paths)
+
+
+def test_commit_file_summary_aligns_counts_and_preserves_generated_totals(monkeypatch):
+    app = mock_app()
+    app.config.hide_generated_files = True
+    app.config.generated_files = []
+    app.config.git_root = '/unused'
+    filter_class = Mock(return_value=SimpleNamespace(is_generated=lambda path: path.endswith('.generated')))
+    monkeypatch.setattr('hubtty.view.pull_request.GeneratedFileFilter', filter_class)
+    pr = SimpleNamespace(repository=SimpleNamespace(name='owner/repo'), canMerge=lambda: False)
+    long_path = 'src/日本語/' + 'nested/' * 10 + 'main.py'
+    files = [SimpleNamespace(path=path, display_path=path, status=status, inserted=added, deleted=removed,
+                             draft_comments=[], current_comments=[])
+             for path, status, added, removed in [
+                 (long_path, 'modified', 10, 2),
+                 ('short.py', 'modified', 2, 21),
+                 ('one.generated', 'added', 3, 4),
+                 ('two.generated', 'modified', 100, 6),
+                 ('ignored', None, 999, 999),
+             ]]
+    commit = SimpleNamespace(key=1, sha='0123456789', message='Commit title', pull_request=pr, files=files)
+    row = CommitRow(app, Mock(), None, commit, expanded=True)
+
+    for width in (120, 26, 120):
+        lines = row.render((width,), focus=True).decoded_text
+        assert len(lines) == 6
+        if width == 120:
+            assert lines[1].startswith(long_path)
+            assert lines[3].startswith('2 generated files')
+        else:
+            assert lines[1].startswith('src/日本語/') and '…' in lines[1]
+            assert lines[3].startswith('2 generated')
+        counts = [re.search(r'(\+\d+), +(-\d+)\s*$', line) for line in lines[1:5]]
+        assert all(counts), lines
+        assert [match.groups() for match in counts] == [
+            ('+10', '-2'), ('+2', '-21'), ('+103', '-10'), ('+115', '-33'),
+        ]
+        assert len({tuple(calc_width(match.string, 0, match.end(group)) for group in (1, 2))
+                    for match in counts}) == 1
+        assert '< Diff >' in lines[-1]
 
 
 def test_message_arrows_reveal_reply_and_inline_link():

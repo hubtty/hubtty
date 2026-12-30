@@ -96,29 +96,6 @@ class TextButton(urwid.Button):
             return mark_navigation_target(canvas, 0, self, canvas.rows() - 1)
         return canvas
 
-class TableColumn(urwid.Pile):
-    def sizing(self):
-        """Explicit declare flow sizing due to the custom pack method."""
-        return frozenset((urwid.FLOW,))
-
-    def pack(self, size, focus=False):
-        maxcol = size[0]
-        mx = max([i[0].pack((maxcol,), focus)[0] for i in self.contents])
-        return (min(mx+2, maxcol), len(self.contents))
-
-class Table(urwid.WidgetWrap):
-    def __init__(self, headers=[], columns=None):
-        if columns is None:
-            cols = [('pack', TableColumn([('pack', w)])) for w in headers]
-        else:
-            cols = [('pack', TableColumn([])) for x in range(columns)]
-        super().__init__(
-            urwid.Columns(cols))
-
-    def addRow(self, cells=[]):
-        for i, widget in enumerate(cells):
-            self._w.contents[i][0].contents.append((widget, ('pack', None)))
-
 class KillRing:
     def __init__(self):
         self.ring = []
