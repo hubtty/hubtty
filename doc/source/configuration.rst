@@ -58,8 +58,11 @@ line.
     Defaults to https://github.com/.
 
   **api-url**
-    The URL of the Github API server.  HTTPS should be preferred.
-    Defaults to https://api.github.com/.
+    The base URL for GitHub API requests. Defaults to
+    ``https://api.github.com/`` independently of ``url``. For example, a
+    GitHub Enterprise Server REST endpoint uses
+    ``https://github.example.com/api/v3/``. Hubtty sends the server's API
+    token to this endpoint, so use a trusted HTTPS URL.
 
   **git-url**
     The URL to clone git repos. By default, <url> is used. For a list

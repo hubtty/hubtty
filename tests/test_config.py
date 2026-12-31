@@ -2,8 +2,31 @@
 
 import pytest
 import voluptuous as v
+from xdg import BaseDirectory
 
-from hubtty.config import ConfigSchema
+from hubtty.config import Config, ConfigSchema
+
+
+@pytest.mark.parametrize(('api_url', 'expected'), [
+    (None, 'https://api.github.com/'),
+    ('https://github.example.com/api/v3', 'https://github.example.com/api/v3/'),
+    ('https://github.example.com/api/v3/', 'https://github.example.com/api/v3/'),
+])
+def test_load_api_url(tmp_path, monkeypatch, api_url, expected):
+    path = tmp_path / 'hubtty.yaml'
+    contents = 'servers:\n  - name: test\n    git-root: ~/hubtty/\n'
+    if api_url is not None:
+        contents += f'    api-url: {api_url}\n'
+    path.write_text(contents)
+    monkeypatch.setattr(Config, 'getToken', lambda *_: 'test-token')
+    monkeypatch.setattr(BaseDirectory, 'save_data_path', lambda *_: str(tmp_path))
+    monkeypatch.setattr(BaseDirectory, 'get_runtime_dir', lambda **_: str(tmp_path))
+
+    config = Config(path=str(path))
+
+    assert config.api_url == expected
+    assert config.url == 'https://github.com/'
+    assert config.git_url == 'https://github.com/'
 
 
 @pytest.fixture
