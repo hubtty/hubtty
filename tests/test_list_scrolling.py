@@ -102,22 +102,26 @@ def test_ctrl_z_suspends_without_ending_list_search(list_view, monkeypatch):
     assert view.results == [1]
 
 
-@pytest.mark.parametrize('bindings,start,advance', [({}, 'ctrl s', 'f3'), (keymap.VI_KEYMAP, '/', 'n')])
-def test_next_match_wraps_in_lists(list_view, bindings, start, advance):
+@pytest.mark.parametrize('bindings,start,advance,back', [
+    ({}, 'ctrl s', 'f3', 'shift f3'), (keymap.VI_KEYMAP, '/', 'n', 'N'),
+])
+def test_search_navigation_wraps_in_lists(list_view, bindings, start, advance, back):
     view = list_view
     view.title = 'Results'
     view.app.config.keymap = keymap.KeyMap(bindings)
     view.app.suspend_fallback_key = None
-    view.listbox.body.extend(mywid.SearchableText(text) for text in ('needle 1', 'other', 'needle 2'))
+    view.listbox.body.extend(mywid.SearchableText(text) for text in ('Needle 1', 'other', 'Needle 2', 'Needle 3'))
     view.listbox.set_focus(1)
 
-    assert view.keypress(SIZE, advance) == advance
-    assert view.listbox.focus_position == 1
-    for key in (start, *'needle', 'enter'):
+    for key in (advance, back):
+        assert view.keypress(SIZE, key) == key
+        assert view.listbox.focus_position == 1
+    for key in (start, *'Needle', 'enter'):
         assert view.keypress(SIZE, key) is None
     assert view.search is None
-    for position in (0, 2, 0):
-        assert view.keypress(SIZE, advance) is None
+    for key, position in ((back, 3), (back, 2), (back, 0), (back, 3), (advance, 0),
+                          (advance, 2), (back, 0)):
+        assert view.keypress(SIZE, key) is None
         assert view.listbox.focus_position == position
 
 
@@ -146,6 +150,7 @@ def test_f3_custom_command_only_runs_without_a_query(list_view):
 def test_vi_pr_navigation_does_not_share_the_next_match_key():
     vi = keymap.KeyMap(keymap.VI_KEYMAP)
     assert vi.getCommands(['n']) == [keymap.NEXT_SEARCH_RESULT]
+    assert vi.getCommands(['N']) == [keymap.PREV_SEARCH_RESULT]
     assert vi.getCommands([']', 'p']) == [keymap.NEXT_PR]
     assert vi.getCommands(['[', 'p']) == [keymap.PREV_PR]
     default = keymap.KeyMap({})

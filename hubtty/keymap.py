@@ -47,6 +47,7 @@ LIST_HELD = 'list held pull requests'
 SYNC_TASKS = 'sync tasks'
 INTERACTIVE_SEARCH = 'interactive search'
 NEXT_SEARCH_RESULT = 'next search result'
+PREV_SEARCH_RESULT = 'previous search result'
 # Pull requests screen:
 TOGGLE_REVIEWED = 'toggle reviewed'
 TOGGLE_HIDDEN = 'toggle hidden'
@@ -123,6 +124,7 @@ DEFAULT_KEYMAP = {
     SYNC_TASKS: 'ctrl t',
     INTERACTIVE_SEARCH: 'ctrl s',
     NEXT_SEARCH_RESULT: 'f3',
+    PREV_SEARCH_RESULT: 'shift f3',
 
     TOGGLE_REVIEWED: 'v',
     TOGGLE_HIDDEN: 'k',
@@ -185,6 +187,7 @@ VI_KEYMAP = {
     CURSOR_MAX_RIGHT: ['G', '$', 'end'],
     INTERACTIVE_SEARCH: '/',
     NEXT_SEARCH_RESULT: 'n',
+    PREV_SEARCH_RESULT: 'N',
     NEXT_PR: [[']', 'p']],
     PREV_PR: [['[', 'p']],
     TOGGLE_REVIEWED: [['t', 'r']],

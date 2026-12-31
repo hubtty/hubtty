@@ -230,6 +230,8 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
              "Interactive search"),
             (keymap.NEXT_SEARCH_RESULT,
              "Jump to the next search match"),
+            (keymap.PREV_SEARCH_RESULT,
+             "Jump to the previous search match"),
         ]
 
     def help(self):

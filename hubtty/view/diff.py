@@ -255,6 +255,8 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
              "Interactive search"),
             (keymap.NEXT_SEARCH_RESULT,
              "Jump to the next search match"),
+            (keymap.PREV_SEARCH_RESULT,
+             "Jump to the previous search match"),
             (keymap.TOGGLE_DIFF_VIEW,
              "Toggle between unified and side-by-side diff"),
             (keymap.TOGGLE_GENERATED_FILES,
