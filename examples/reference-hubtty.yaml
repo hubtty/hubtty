@@ -115,7 +115,7 @@ servers:
 #   - name: custom
 #     review: ['r', 'R']
 #   - name: terminal # Use if the terminal intercepts Ctrl+O.
-#     pr-search: 'ctrl s'
+#     pull-request-search: 'ctrl s'
 #     interactive-search: 'ctrl i'
 # To specify a sequence of keys, they must be a list of keystrokes
 # within a list of key series.  For example:

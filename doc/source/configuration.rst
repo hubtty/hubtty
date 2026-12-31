@@ -182,7 +182,7 @@ and interactive search to different keys:
 
    keymaps:
      - name: terminal
-       pr-search: 'ctrl s'
+       pull-request-search: 'ctrl s'
        interactive-search: 'ctrl i'
    keymap: terminal
 
