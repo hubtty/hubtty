@@ -82,7 +82,7 @@ def test_f3_review_binding_only_runs_without_a_query(diff_view):
 
     for key in ('ctrl s', *'new 2', 'f3'):
         assert view.keypress(SIZE, key) is None
-    assert view.results
+    assert view.search_result_index is not None
     for key in (*'no-match', 'enter', 'f3'):
         assert view.keypress(SIZE, key) is None
     assert not view.results

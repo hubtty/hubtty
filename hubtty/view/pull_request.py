@@ -1615,8 +1615,8 @@ class PullRequestView(urwid.WidgetWrap, mywid.Searchable):
             case urwid.WidgetWrap():
                 yield from PullRequestView._searchableText(widget._w)
 
-    def refreshSearch(self):
-        self.results = []
+    def findSearchResults(self):
+        results = []
         highlighted = set()
         current_widget, current_offset = self.last_search_result or (None, None)
         for position, row in enumerate(self.listbox.body):
@@ -1624,10 +1624,11 @@ class PullRequestView(urwid.WidgetWrap, mywid.Searchable):
                 offset = current_offset if widget is current_widget else None
                 if widget.search(self.search_pattern, mywid.SEARCH_RESULT, offset):
                     highlighted.add(widget)
-                    self.results.extend((position, widget, start) for start in widget.search_offsets)
+                    results.extend((position, widget, start) for start in widget.search_offsets)
         for widget in self._highlighted_widgets - highlighted:
             widget.search(None, mywid.SEARCH_RESULT)
         self._highlighted_widgets = highlighted
+        return results
 
     def highlightSearchResult(self, result, current):
         widget, offset = result

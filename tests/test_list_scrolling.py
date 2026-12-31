@@ -176,8 +176,33 @@ def test_f3_custom_command_only_runs_without_a_query(list_view):
     app.runCustomCommand.reset_mock()
 
     loop.process_input(['ctrl s', *'match', 'enter', 'f3'])
-    assert view.results == [0]
+    assert view.search_result_index == 0
     app.runCustomCommand.assert_not_called()
+
+
+def test_search_header_shows_count_and_position(list_view):
+    view = list_view
+    view.title = 'Results'
+    view.app.config.keymap = keymap.KeyMap({})
+    view.app.suspend_fallback_key = None
+    first, second = [mywid.SearchableText(text) for text in ('readme', 'reader')]
+    view.listbox.body.extend((first, second))
+
+    for key in ('ctrl s', *'read'):
+        view.keypress(SIZE, key)
+    view.app.status.update.assert_called_with(title='Search: read · 2 matches')
+    view.keypress(SIZE, 'z')
+    view.app.status.update.assert_called_with(title='Search: readz · No matches')
+    view.keypress(SIZE, 'backspace')
+    view.keypress(SIZE, 'enter')
+    view.app.status.update.assert_called_with(title='Search: read · 2 matches')
+    view.keypress(SIZE, 'f3')
+    view.app.status.update.assert_called_with(title='Search: read · 1 of 2')
+    view.keypress(SIZE, 'shift f3')
+    view.app.status.update.assert_called_with(title='Search: read · 2 of 2')
+    view.listbox.body.remove(second)
+    view.refreshSearch()
+    view.app.status.update.assert_called_with(title='Search: read · 1 match')
 
 
 def test_next_match_uses_current_rows_after_reordering(list_view):
@@ -326,6 +351,59 @@ def searchable_pr(monkeypatch):
     view = PullRequestView(app, 1)
     app.frame = urwid.Frame(view)
     return view, pr
+
+
+@pytest.mark.parametrize('target', ['diff', 'repository'])
+@pytest.mark.parametrize('interaction', ['keyboard', 'mouse'])
+def test_pr_search_leaves_destination_title_intact(searchable_pr, monkeypatch, target, interaction):
+    view, _ = searchable_pr
+    app = view.app
+    app.screens = []
+    app._screenTitle = App._screenTitle
+    app.changeScreen = partial(App.changeScreen, app)
+    app.config.diff_view = 'side-by-side'
+    size = (80, 30)
+    destination = urwid.SolidFill()
+    destination.title = 'Diff destination' if target == 'diff' else 'Query destination'
+    if target == 'diff':
+        monkeypatch.setattr('hubtty.view.pull_request.view_side_diff.SideDiffView',
+                            Mock(return_value=destination))
+    else:
+        app.doSearch.side_effect = lambda query: app.changeScreen(destination)
+
+    for key in ('ctrl s', *'Needle', 'enter'):
+        assert view.keypress(size, key) is None
+    search_title = view.searchTitle()
+    if target == 'diff':
+        commit = view.commit_rows[1]
+        commit.expandContract(None)
+        view.listbox.set_focus(view.listbox.body.index(commit))
+        commit.pile.focus_position = 1
+        commit.more.focus_position = len(commit.more.contents) - 1
+        label = 'Diff'
+    else:
+        view.listbox.set_focus(0)
+        view.grid.focus_position = 0
+        info = view.grid.contents[0][0]._w
+        info.focus_position = 1
+        info.focus.focus_position = 1
+        label = 'owner/repo'
+
+    canvas = view.render(size, focus=True)
+    if interaction == 'keyboard':
+        assert view.keypress(size, 'enter') is None
+    else:
+        col, row = next((line.index(label), i) for i, line in enumerate(canvas.decoded_text) if label in line)
+        for event in ('mouse press', 'mouse release'):
+            view.mouse_event(size, event, urwid.MouseButton.LEFT, col, row, True)
+
+    if target == 'repository':
+        app.doSearch.assert_called_once_with('state:open repo:owner/repo')
+    assert app.frame.body is destination
+    app.status.update.assert_called_with(error=False, title=destination.title)
+    App.backScreen(app)
+    assert app.frame.body is view
+    app.status.update.assert_called_with(title=search_title)
 
 
 @pytest.mark.parametrize('width,bindings,start,advance,back', [

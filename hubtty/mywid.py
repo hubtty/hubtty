@@ -636,9 +636,11 @@ class SearchableText(urwid.Text):
 class Searchable:
     def searchInit(self):
         self.search = None
+        self.search_query = ''
         self.search_pattern = None
         self.results = []
         self.last_search_result = None
+        self.search_result_index = None
 
     def searchValidChar(self, ch):
         return is_wide_char(ch, 0) or (len(ch) == 1 and ord(ch) >= 32)
@@ -657,10 +659,8 @@ class Searchable:
                 commands = self.app.config.keymap.getCommands([key])
                 if self.handleSearchCommands(commands, size):
                     return True
-                self.app.status.update(title=self.title)
-                if not self.search:
-                    self.interactiveSearch(None)
                 self.search = None
+                self.app.status.update(title=self.searchTitle())
                 if key in ['enter', 'esc']:
                     return True
         return False
@@ -683,19 +683,28 @@ class Searchable:
         return False
 
     def searchStart(self):
-        if self.search_pattern is not None:
-            self.interactiveSearch(None)
         self.search = ''
-        self.app.status.update(title=self.searchTitle())
+        if self.search_pattern is not None:
+            self.interactiveSearch('')
+        else:
+            self.app.status.update(title=self.searchTitle())
 
     def searchTitle(self):
-        return self.title if self.search is None else 'Search: ' + self.search
+        if not self.search_query:
+            return self.title if self.search is None else 'Search: '
+        count = len(self.results)
+        if self.search_result_index is not None:
+            status = f'{self.search_result_index + 1} of {count}'
+        elif count:
+            status = '1 match' if count == 1 else f'{count} matches'
+        else:
+            status = 'No matches'
+        return f'Search: {self.search_query} · {status}'
 
     def interactiveSearch(self, search):
         self.setCurrentSearchResult(None)
+        self.search_query = search
         self.search_pattern = compileSearchPattern(search, self.app.config.search_case)
-        if search is not None:
-            self.app.status.update(title=self.searchTitle())
         self.refreshSearch()
 
     def highlightSearchResult(self, row, current):
@@ -711,10 +720,18 @@ class Searchable:
         if result is not None:
             self.highlightSearchResult(result, True)
 
-    def refreshSearch(self):
-        self.results = [i for i, row in enumerate(self.listbox.body)
-                        if hasattr(row, 'search')
-                        and self.highlightSearchResult(row, row is self.last_search_result)]
+    def findSearchResults(self):
+        return [i for i, row in enumerate(self.listbox.body)
+                if hasattr(row, 'search') and self.highlightSearchResult(row, row is self.last_search_result)]
+
+    def refreshSearch(self, update_status=True):
+        self.results = self.findSearchResults()
+        self.search_result_index = None
+        if self.last_search_result is not None:
+            self.search_result_index = next((i for i, result in enumerate(self.results)
+                                             if self.searchResultKey(result) == self.last_search_result), None)
+        if update_status:
+            self.app.status.update(title=self.searchTitle())
 
     def searchResultKey(self, result):
         return self.listbox.body[result]
@@ -725,17 +742,17 @@ class Searchable:
     def moveSearchResult(self, size, direction):
         if self.search_pattern is None:
             return
-        self.refreshSearch()
-        if not self.results:
-            return
-        index = 0 if direction > 0 else len(self.results) - 1
-        for i, result in enumerate(self.results):
-            if self.searchResultKey(result) == self.last_search_result:
-                index = (i + direction) % len(self.results)
-                break
-        dest = self.results[index]
-        self.setCurrentSearchResult(self.searchResultKey(dest))
-        self.focusSearchResult(size, dest)
+        self.refreshSearch(update_status=False)
+        if self.results:
+            if self.search_result_index is None:
+                index = 0 if direction > 0 else len(self.results) - 1
+            else:
+                index = (self.search_result_index + direction) % len(self.results)
+            dest = self.results[index]
+            self.setCurrentSearchResult(self.searchResultKey(dest))
+            self.search_result_index = index
+            self.focusSearchResult(size, dest)
+        self.app.status.update(title=self.searchTitle())
 
 class HyperText(SearchableText):
     def selectable(self):

@@ -49,7 +49,9 @@ list, pull request list, pull request details, or either diff view. Type a
 substring and press ``Enter`` to finish. Search is case-sensitive by default;
 use :ref:`search-case` to change it. Press ``F3`` (``n`` in the vi keymap) for
 the next match or ``Shift+F3`` (``N`` in the vi keymap) for the previous match.
-Jumps wrap in both directions, and the current match is highlighted
+The header shows the match count as you type and your position after each
+jump. Lists and diffs count matching rows; pull request details count
+individual occurrences. Jumps wrap in both directions, and the current match is highlighted
 separately from the other matches. In pull request details, hidden comments
 and collapsed sections aren't searched until you reveal them.
 
