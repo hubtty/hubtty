@@ -301,6 +301,7 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
     def _init(self):
         del self._w.contents[:]
         self.searchInit()
+        self._search_results_dirty = True
         with self.app.db.getSession() as session:
             new_commit = session.getCommit(self.new_commit_key)
             old_comments = []
@@ -695,6 +696,14 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
         #TODO
         pass
 
+    def refreshSearch(self, update_status=True):
+        super().refreshSearch(update_status)
+        self._search_results_dirty = False
+
+    def ensureSearchResults(self):
+        if self._search_results_dirty:
+            super().ensureSearchResults()
+
     def getContextAtTop(self, size, focus=True):
         middle, top, _ = self.listbox.calculate_visible(size, focus)
         if top and top[1]:
@@ -786,7 +795,12 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
         pos = self.listbox.focus_position
         e = self.makeCommentEdit(self.listbox.body[pos])
         self.listbox.body.insert(pos+1, e)
+        self._search_results_dirty = True
         self.listbox.focus_position = pos+1
+
+    def removeCommentEdit(self, edit):
+        self.listbox.body.remove(edit)
+        self._search_results_dirty = True
 
     def cleanupEdit(self, edit):
         raise NotImplementedError

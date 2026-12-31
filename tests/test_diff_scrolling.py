@@ -10,7 +10,7 @@ from urwid.testing import ScriptedScreen
 
 from hubtty import gitrepo, keymap, mywid
 from hubtty.app import App
-from hubtty.view.diff import BaseDiffCommentEdit, BaseDiffLine, BaseFileHeader
+from hubtty.view.diff import BaseDiffCommentEdit, BaseDiffLine, BaseFileHeader, DiffContextButton
 from hubtty.view.side_diff import SideDiffView
 from hubtty.view.unified_diff import UnifiedDiffView
 from tests.pr_widgets import mock_app
@@ -143,17 +143,54 @@ def test_first_diff_match_starts_from_the_focused_row(diff_view, key, which):
     assert view.listbox.focus_position == view.results[which]
 
 
+def test_diff_search_reuses_index_until_query_changes(diff_view):
+    view = diff_view
+    for key in ('ctrl s', *'new 24'):
+        view.keypress(SIZE, key)
+    view.findSearchResults = Mock(wraps=view.findSearchResults)
+    for key in ('f3', 'shift f3', 'enter', 'down', 'f3', 'f3'):
+        view.keypress(SIZE, key)
+    view.findSearchResults.assert_not_called()
+
+    for key in ('ctrl s', *'new 1', 'enter'):
+        view.keypress(SIZE, key)
+    assert view.findSearchResults.called
+    assert len(view.results) > 2
+
+
+def test_diff_search_indexes_rows_after_expanding_context(diff_view):
+    view = diff_view
+    diff = view.file_diffs[gitrepo.NEW]['first.py']
+    chunk = gitrepo.DiffContextChunk()
+    chunk.lines = [((25, ' ', 'hidden context'), (25, ' ', 'hidden context'))]
+    chunk.calcRange()
+    chunk.button = DiffContextButton(view, diff, chunk)
+    view.listbox.body.append(chunk.button)
+    for key in ('ctrl s', *'hidden context', 'enter', 'f3'):
+        view.keypress(SIZE, key)
+    assert not view.results
+
+    chunk.button.all(None)
+    assert len(view.results) == 1
+    view.keypress(SIZE, 'f3')
+    assert any('hidden context' in line for line in view.render(SIZE, focus=True).decoded_text)
+
+
 def test_next_match_uses_current_diff_rows_after_inserting_an_editor(diff_view):
     view = diff_view
     for key in ('ctrl s', *'new 24', 'enter', 'f3'):
         view.keypress(SIZE, key)
-    second = view.listbox.body[view.results[1]]
+    first, second = [view.listbox.body[match] for match in view.results]
     focus_first_new_line(view)
     view.keypress(SIZE, 'enter')
     assert isinstance(view.listbox.focus, BaseDiffCommentEdit)
     view.keypress(SIZE, 'f3')
     assert view.listbox.focus is second
     assert not any(isinstance(row, BaseDiffCommentEdit) for row in view.listbox.body)
+    view.keypress(SIZE, 'shift f3')
+    assert view.listbox.focus is first
+    view.keypress(SIZE, 'f3')
+    assert view.listbox.focus is second
 
 
 def focus_first_new_line(view):

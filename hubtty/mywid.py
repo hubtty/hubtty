@@ -762,10 +762,13 @@ class Searchable:
     def firstSearchResultIndex(self, size, direction):
         return self.firstSearchResultAtPosition(self.listbox.focus_position, direction)
 
+    def ensureSearchResults(self):
+        self.refreshSearch(update_status=False)
+
     def moveSearchResult(self, size, direction):
         if self.search_pattern is None:
             return
-        self.refreshSearch(update_status=False)
+        self.ensureSearchResults()
         if self.results:
             if self.search_result_index is None:
                 index = self.firstSearchResultIndex(size, direction)
