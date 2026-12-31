@@ -10,7 +10,7 @@ from urwid.testing import ScriptedScreen
 
 from hubtty import gitrepo, keymap, mywid
 from hubtty.app import App
-from hubtty.view.diff import BaseDiffCommentEdit, BaseDiffLine, BaseFileHeader
+from hubtty.view.diff import BaseDiffCommentEdit, BaseDiffLine, BaseFileHeader, DiffContextButton
 from hubtty.view.side_diff import SideDiffView
 from hubtty.view.unified_diff import UnifiedDiffView
 from tests.pr_widgets import mock_app
@@ -70,6 +70,29 @@ def suspend_loop(diff_view, monkeypatch):
     return app.loop
 
 
+def test_f3_review_binding_only_runs_without_a_query(diff_view):
+    view = diff_view
+    review = {'key': 'f3', 'approval': 'APPROVE'}
+    view.app.config.reviewkeys = {'f3': review}
+    view.reviewKey = Mock()
+
+    assert view.keypress(SIZE, 'f3') is None
+    view.reviewKey.assert_called_once_with(review)
+    view.reviewKey.reset_mock()
+
+    for key in ('ctrl s', *'new 2', 'f3'):
+        assert view.keypress(SIZE, key) is None
+    assert view.search_result_index is not None
+    for key in (*'no-match', 'enter', 'f3'):
+        assert view.keypress(SIZE, key) is None
+    assert not view.results
+    view.reviewKey.assert_not_called()
+
+    assert view.keypress(SIZE, 'esc') is None
+    assert view.keypress(SIZE, 'f3') is None
+    view.reviewKey.assert_called_once_with(review)
+
+
 def test_ctrl_z_suspends_without_ending_diff_search(diff_view, suspend_loop):
     view = diff_view
     suspend_loop.process_input(['ctrl s', *'new '])
@@ -87,6 +110,87 @@ def test_ctrl_z_suspends_without_ending_diff_search(diff_view, suspend_loop):
     suspend_loop.process_input(['2'])
     assert view.search == 'new 2'
     assert 0 < len(view.results) < len(results)
+
+
+@pytest.mark.parametrize('bindings,start,advance,back', [
+    ({}, 'ctrl s', 'f3', 'shift f3'), (keymap.VI_KEYMAP, '/', 'n', 'N'),
+])
+def test_search_navigation_wraps_in_diffs(diff_view, bindings, start, advance, back):
+    view = diff_view
+    view.app.config.keymap = keymap.KeyMap(bindings)
+    view.app.config.search_case = 'insensitive'
+    for key in (start, *'NEW 2', 'enter'):
+        assert view.keypress(SIZE, key) is None
+    first, second, *_, penultimate, last = view.results
+    for key, position in ((back, last), (back, penultimate), (advance, last),
+                          (advance, first), (advance, second), (back, first)):
+        assert view.keypress(SIZE, key) is None
+        assert view.listbox.focus_position == position
+        canvas = view.render(SIZE, focus=True)
+        assert any('current-search-result' in (attr.layers if isinstance(attr, urwid.LayeredAttr) else (attr,))
+                   for line in canvas.content() for attr, _, _ in line)
+
+
+@pytest.mark.parametrize('key,which', [('f3', 1), ('shift f3', 0)])
+def test_first_diff_match_starts_from_the_focused_row(diff_view, key, which):
+    view = diff_view
+    for keypress in ('ctrl s', *'new 24', 'enter'):
+        view.keypress(SIZE, keypress)
+    first, _ = view.results
+    view.listbox.set_focus(first + 1)
+    view.render(SIZE, focus=True)
+    view.keypress(SIZE, key)
+    assert view.listbox.focus_position == view.results[which]
+
+
+def test_diff_search_reuses_index_until_query_changes(diff_view):
+    view = diff_view
+    for key in ('ctrl s', *'new 24'):
+        view.keypress(SIZE, key)
+    view.findSearchResults = Mock(wraps=view.findSearchResults)
+    for key in ('f3', 'shift f3', 'enter', 'down', 'f3', 'f3'):
+        view.keypress(SIZE, key)
+    view.findSearchResults.assert_not_called()
+
+    for key in ('ctrl s', *'new 1', 'enter'):
+        view.keypress(SIZE, key)
+    assert view.findSearchResults.called
+    assert len(view.results) > 2
+
+
+def test_diff_search_indexes_rows_after_expanding_context(diff_view):
+    view = diff_view
+    diff = view.file_diffs[gitrepo.NEW]['first.py']
+    chunk = gitrepo.DiffContextChunk()
+    chunk.lines = [((25, ' ', 'hidden context'), (25, ' ', 'hidden context'))]
+    chunk.calcRange()
+    chunk.button = DiffContextButton(view, diff, chunk)
+    view.listbox.body.append(chunk.button)
+    for key in ('ctrl s', *'hidden context', 'enter', 'f3'):
+        view.keypress(SIZE, key)
+    assert not view.results
+
+    chunk.button.all(None)
+    assert len(view.results) == 1
+    view.keypress(SIZE, 'f3')
+    assert any('hidden context' in line for line in view.render(SIZE, focus=True).decoded_text)
+
+
+def test_next_match_uses_current_diff_rows_after_inserting_an_editor(diff_view):
+    view = diff_view
+    for key in ('ctrl s', *'new 24', 'enter', 'f3'):
+        view.keypress(SIZE, key)
+    first, second = [view.listbox.body[match] for match in view.results]
+    focus_first_new_line(view)
+    view.keypress(SIZE, 'enter')
+    assert isinstance(view.listbox.focus, BaseDiffCommentEdit)
+    view.keypress(SIZE, 'f3')
+    assert view.listbox.focus is second
+    assert not any(isinstance(row, BaseDiffCommentEdit) for row in view.listbox.body)
+    view.keypress(SIZE, 'shift f3')
+    assert view.listbox.focus is first
+    view.keypress(SIZE, 'f3')
+    assert view.listbox.focus is second
 
 
 def focus_first_new_line(view):

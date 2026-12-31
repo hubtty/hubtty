@@ -53,6 +53,7 @@ DEFAULT_PALETTE={
     'line-number': ['dark gray', ''],
     'focused-line-number': ['dark gray,standout', ''],
     'search-result': ['default,standout', ''],
+    'current-search-result': ['white,bold', 'dark magenta', 'bold,underline'],
     'trailing-ws': ['light red,standout', ''],
     # Pull request view
     'pr-data': ['dark cyan', ''],

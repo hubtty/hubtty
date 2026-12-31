@@ -12,6 +12,7 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
+import re
 from time import monotonic
 
 import urwid
@@ -168,7 +169,7 @@ class TextButton(urwid.Button):
 
     def __init__(self, text, on_press=None, user_data=None, focus_map='focused'):
         super().__init__('', on_press=on_press, user_data=user_data)
-        self.text = urwid.Text(text)
+        self.text = SearchableText(text)
         self._w = urwid.AttrMap(self.text, None, focus_map=focus_map)
 
     def render(self, size, focus=False):
@@ -542,65 +543,117 @@ class YesNoDialog(ButtonDialog):
             return None
         return r
 
-class SearchableText(urwid.Text):
-    def set_text(self, markup):
-        self._markup = markup
-        super().set_text(markup)
+SEARCH_TARGET = 'hubtty search target'
+SEARCH_RESULT = 'search-result'
+CURRENT_SEARCH_RESULT = 'current-search-result'
 
-    def search(self, search, attribute):
-        if not search:
-            self.set_text(self._markup)
-            return
-        (text, attrs) = urwid.util.decompose_tagmarkup(self._markup)
-        last = 0
-        found = False
-        while True:
-            start = text.find(search, last)
-            if start < 0:
-                break
-            found = True
-            end = start + len(search)
-            i = 0
-            newattrs = []
-            for attr, al in attrs:
-                if i + al <= start:
-                    i += al
-                    newattrs.append((attr, al))
-                    continue
-                if i >= end:
-                    i += al
-                    newattrs.append((attr, al))
-                    continue
-                before = max(start - i, 0)
-                after = max(i + al - end, 0)
-                if before:
-                    newattrs.append((attr, before))
-                newattrs.append((attribute, len(search)))
-                if after:
-                    newattrs.append((attr, after))
-                i += al
-            if i < start:
-                newattrs.append((None, start-i))
-                i += start-i
-            if i < end:
-                newattrs.append((attribute, len(search)))
-            last = start + 1
-            attrs = newattrs
-        self._text = text
-        self._attrib = attrs
+
+def compileSearchPattern(query, mode):
+    if not query:
+        return None
+    ignore_case = mode == 'insensitive' or (mode == 'smartcase' and not any(c.isupper() for c in query))
+    return re.compile(re.escape(query), re.IGNORECASE if ignore_case else 0)
+
+
+class SearchableText(urwid.Text):
+    _search_style = None
+    _mark_search_layout = False
+
+    def set_text(self, markup):
+        super().set_text(markup)
+        self._base_attrs = self._attrib
+        previous = self._search_style
+        self._search_style = None
+        self.search_spans = []
+        if previous is not None and previous[0]:
+            self.search(*previous)
+
+    @property
+    def search_offsets(self):
+        return [start for start, _ in self.search_spans]
+
+    def search(self, pattern, attribute, current_offset=None):
+        if self._search_style == (pattern, attribute, current_offset):
+            return bool(self.search_spans)
+        self._search_style = (pattern, attribute, current_offset)
+        self.search_spans = []
+        ranges = []
+        current = None
+        if pattern is not None and isinstance(self._text, str):
+            match = pattern.search(self._text)
+            while match is not None:
+                start, end = match.span()
+                self.search_spans.append((start, end))
+                if start == current_offset:
+                    current = (start, end)
+                # Keep overlapping matches as separate targets but paint their union.
+                if ranges and start <= ranges[-1][1]:
+                    ranges[-1] = (ranges[-1][0], end)
+                else:
+                    ranges.append((start, end))
+                match = pattern.search(self._text, start + 1)
+
+        attrs = self._base_attrs
+        if ranges:
+            attrs = []
+            original = iter(self._base_attrs)
+            pos = run_end = 0
+            style = None
+
+            def advance(end, highlight=None):
+                nonlocal pos, run_end, style
+                while pos < end:
+                    if pos == run_end:
+                        style, length = next(original, (None, len(self._text) - pos))
+                        run_end += length
+                    stop = min(end, run_end)
+                    if stop > pos:
+                        urwid.util.rle_append_modify(attrs, (style if highlight is None else highlight, stop - pos))
+                    pos = stop
+
+            for start, end in ranges:
+                advance(start)
+                if current is not None and start <= current[0] < end:
+                    advance(current[0], attribute)
+                    advance(current[1], CURRENT_SEARCH_RESULT)
+                advance(end, attribute)
+            advance(len(self._text))
+        if self._attrib != attrs:
+            self._attrib = attrs
+            self._invalidate()
+        return bool(self.search_spans)
+
+    def markSearchLayout(self, enabled):
+        self._mark_search_layout = enabled
         self._invalidate()
-        return found
+
+    def render(self, size, focus=False):
+        canvas = super().render(size, focus)
+        if self._mark_search_layout and canvas.cols() and canvas.rows():
+            layout = self.get_line_translation(canvas.cols())
+            # Parent canvases translate the layout origin without moving the terminal cursor.
+            canvas = urwid.CompositeCanvas(canvas)
+            canvas.coords[SEARCH_TARGET, self] = (0, 0, (canvas.cols(), layout))
+        return canvas
 
 class Searchable:
     def searchInit(self):
         self.search = None
+        self.search_query = ''
+        self.search_pattern = None
         self.results = []
-        self.current_result = 0
+        self.last_search_result = None
+        self.search_result_index = None
 
     def searchValidChar(self, ch):
         return is_wide_char(ch, 0) or (len(ch) == 1 and ord(ch) >= 32)
 
     def searchKeypress(self, size, key):
+        if key == 'esc' and (self.search is not None or self.search_pattern is not None):
+            self.search = None
+            self.interactiveSearch('')
+            self.app.clearInputBuffer()
+            return True
         # Leave the search active when this key undoes an edit or suspends the app.
         if self.search is not None and key != self.app.suspend_fallback_key:
             if self.searchValidChar(key) or key == 'backspace':
@@ -612,43 +665,122 @@ class Searchable:
                 return True
             else:
                 commands = self.app.config.keymap.getCommands([key])
-                if keymap.INTERACTIVE_SEARCH in commands:
-                    self.nextSearchResult()
+                if self.handleSearchCommands(commands, size):
                     return True
-                else:
-                    self.app.status.update(title=self.title)
-                    if not self.search:
-                        self.interactiveSearch(None)
-                    self.search = None
-                    if key in ['enter', 'esc']:
-                        return True
+                self.search = None
+                self.app.status.update(title=self.searchTitle())
+                if key == 'enter':
+                    return True
+        return False
+
+    def handleSearchCommands(self, commands, size):
+        if keymap.INTERACTIVE_SEARCH in commands:
+            if self.search is None:
+                self.searchStart()
+            else:
+                self.moveSearchResult(size, 1)
+            return True
+        if self.search_pattern is None:
+            return False
+        if keymap.NEXT_SEARCH_RESULT in commands:
+            self.moveSearchResult(size, 1)
+            return True
+        if keymap.PREV_SEARCH_RESULT in commands:
+            self.moveSearchResult(size, -1)
+            return True
         return False
 
     def searchStart(self):
         self.search = ''
-        self.app.status.update(title=("Search: "))
+        if self.search_pattern is not None:
+            self.interactiveSearch('')
+        else:
+            self.app.status.update(title=self.searchTitle())
+
+    def searchTitle(self):
+        if not self.search_query:
+            return self.title if self.search is None else 'Search: '
+        count = len(self.results)
+        if self.search_result_index is not None:
+            status = f'{self.search_result_index + 1} of {count}'
+        elif count:
+            status = '1 match' if count == 1 else f'{count} matches'
+        else:
+            status = 'No matches'
+        return f'Search: {self.search_query} · {status}'
 
     def interactiveSearch(self, search):
-        if search is not None:
-            self.app.status.update(title=("Search: " + search))
-        self.results = []
-        self.current_result = 0
-        for i, line in enumerate(self.listbox.body):
-            if hasattr(line, 'search'):
-                if line.search(search, 'search-result'):
-                    self.results.append(i)
+        self.setCurrentSearchResult(None)
+        self.search_query = search
+        self.search_pattern = compileSearchPattern(search, self.app.config.search_case)
+        self.refreshSearch()
 
-    def nextSearchResult(self):
-        if not self.results:
+    def highlightSearchResult(self, row, current):
+        return row.search(self.search_pattern, CURRENT_SEARCH_RESULT if current else SEARCH_RESULT)
+
+    def setCurrentSearchResult(self, result):
+        previous = self.last_search_result
+        if previous == result:
             return
-        dest = self.results[self.current_result]
-        self.listbox.set_focus(dest)
-        self.listbox._invalidate()
-        self.current_result += 1
-        if self.current_result >= len(self.results):
-            self.current_result = 0
+        self.last_search_result = result
+        if previous is not None:
+            self.highlightSearchResult(previous, False)
+        if result is not None:
+            self.highlightSearchResult(result, True)
 
-class HyperText(urwid.Text):
+    def findSearchResults(self):
+        return [i for i, row in enumerate(self.listbox.body)
+                if hasattr(row, 'search') and self.highlightSearchResult(row, row is self.last_search_result)]
+
+    def refreshSearch(self, update_status=True):
+        self.results = self.findSearchResults()
+        self.search_result_index = None
+        if self.last_search_result is not None:
+            self.search_result_index = next((i for i, result in enumerate(self.results)
+                                             if self.searchResultKey(result) == self.last_search_result), None)
+        if update_status:
+            self.app.status.update(title=self.searchTitle())
+
+    def searchResultKey(self, result):
+        return self.listbox.body[result]
+
+    def focusSearchResult(self, size, result):
+        self.listbox.set_focus(result)
+
+    def searchResultPosition(self, result):
+        return result
+
+    def firstSearchResultAtPosition(self, position, direction):
+        indexes = range(len(self.results))
+        if direction < 0:
+            indexes = reversed(indexes)
+        for index in indexes:
+            if direction * (self.searchResultPosition(self.results[index]) - position) >= 0:
+                return index
+        return 0 if direction > 0 else len(self.results) - 1
+
+    def firstSearchResultIndex(self, size, direction):
+        return self.firstSearchResultAtPosition(self.listbox.focus_position, direction)
+
+    def ensureSearchResults(self):
+        self.refreshSearch(update_status=False)
+
+    def moveSearchResult(self, size, direction):
+        if self.search_pattern is None:
+            return
+        self.ensureSearchResults()
+        if self.results:
+            if self.search_result_index is None:
+                index = self.firstSearchResultIndex(size, direction)
+            else:
+                index = (self.search_result_index + direction) % len(self.results)
+            dest = self.results[index]
+            self.setCurrentSearchResult(self.searchResultKey(dest))
+            self.search_result_index = index
+            self.focusSearchResult(size, dest)
+        self.app.status.update(title=self.searchTitle())
+
+class HyperText(SearchableText):
     def selectable(self):
         return bool(self.selectable_items)
 

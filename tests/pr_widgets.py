@@ -22,6 +22,7 @@ from hubtty.view.pull_request import PullRequestMessageBox
 
 def mock_app(syntax_highlighting=True):
     app = Mock()
+    app.config.search_case = 'sensitive'
     app.config.syntax_highlighting = syntax_highlighting
     app.config.max_highlight_size = 512 * 1024
     app.config.commentlinks = []

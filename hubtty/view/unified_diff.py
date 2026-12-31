@@ -293,4 +293,4 @@ class UnifiedDiffView(BaseDiffView):
             edit.key = self.saveComment(
                 edit.context, comment, new=new)
         else:
-            self.listbox.body.remove(edit)
+            self.removeCommentEdit(edit)

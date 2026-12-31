@@ -29,6 +29,29 @@ def test_load_api_url(tmp_path, monkeypatch, api_url, expected):
     assert config.git_url == 'https://github.com/'
 
 
+@pytest.mark.parametrize(('setting', 'expected'), [
+    (None, 'sensitive'), ('sensitive', 'sensitive'),
+    ('insensitive', 'insensitive'), ('smartcase', 'smartcase'),
+])
+def test_load_search_case(tmp_path, monkeypatch, setting, expected):
+    path = tmp_path / 'hubtty.yaml'
+    contents = 'servers:\n  - name: test\n    git-root: ~/hubtty/\n'
+    if setting is not None:
+        contents += f'search-case: {setting}\n'
+    path.write_text(contents)
+    monkeypatch.setattr(Config, 'getToken', lambda *_: 'test-token')
+    monkeypatch.setattr(BaseDirectory, 'save_data_path', lambda *_: str(tmp_path))
+    monkeypatch.setattr(BaseDirectory, 'get_runtime_dir', lambda **_: str(tmp_path))
+
+    assert Config(path=str(path)).search_case == expected
+
+
+def test_schema_rejects_invalid_search_case():
+    data = {'servers': [{'name': 'test', 'git-root': '/tmp/repos'}], 'search-case': 'ignore'}
+    with pytest.raises(v.Invalid, match=r"@ data\['search-case'\]"):
+        ConfigSchema().getSchema(data)(data)
+
+
 @pytest.fixture
 def tab_marker_config():
     return {'servers': [{'name': 'test', 'git-root': '/tmp/repos'}]}

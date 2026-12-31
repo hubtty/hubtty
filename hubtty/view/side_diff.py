@@ -274,4 +274,4 @@ class SideDiffView(BaseDiffView):
                 edit.new_key = self.saveComment(
                     edit.context, new, new=True)
         else:
-            self.listbox.body.remove(edit)
+            self.removeCommentEdit(edit)

@@ -115,7 +115,7 @@ servers:
 #   - name: custom
 #     review: ['r', 'R']
 #   - name: terminal # Use if the terminal intercepts Ctrl+O.
-#     pr-search: 'ctrl s'
+#     pull-request-search: 'ctrl s'
 #     interactive-search: 'ctrl i'
 # To specify a sequence of keys, they must be a list of keystrokes
 # within a list of key series.  For example:
@@ -185,6 +185,11 @@ commentlinks:
 # Uncomment the following line to close a pull request after saving
 # a review.
 # close-pr-on-review: true
+
+# In-screen search matches case exactly by default. Use 'insensitive' to
+# ignore case, or 'smartcase' to match case only when the query contains an
+# uppercase letter. This does not affect pull request queries (Ctrl+O).
+# search-case: sensitive
 
 # Controls which diff is opened when pressing 'd' in the pull request
 # view. 'first-commit' (the default) opens the diff for the first commit.

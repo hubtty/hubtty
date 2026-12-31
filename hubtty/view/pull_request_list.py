@@ -116,19 +116,16 @@ class PullRequestRow(urwid.Button, PullRequestListColumns):
         self.update(pr, categories)
 
     def search(self, search, attribute):
-        if self.title.search(search, attribute):
-            return True
-        if self.number.search(search, attribute):
-            return True
-        if self.repository.search(search, attribute):
-            return True
-        if self.branch.search(search, attribute):
-            return True
-        if self.author.search(search, attribute):
-            return True
-        if self.updated.search(search, attribute):
-            return True
-        return False
+        matched = False
+        for name, widget in (('Title', self.title), ('Number', self.number),
+                             ('Repository', self.repository), ('Branch', self.branch),
+                             ('Author', self.author), ('Updated', self.updated)):
+            if name in self.enabled_columns:
+                if widget.search(search, attribute):
+                    matched = True
+            else:
+                widget.search(None, None)
+        return matched
 
     def _makeSizeGraph(self, added, removed):
         # Removed is a red graph on top, added is a green graph on bottom.
@@ -333,6 +330,10 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
              "Reverse the sort"),
             (keymap.INTERACTIVE_SEARCH,
              "Interactive search"),
+            (keymap.NEXT_SEARCH_RESULT,
+             "Jump to the next search match"),
+            (keymap.PREV_SEARCH_RESULT,
+             "Jump to the previous search match"),
             ]
 
     def help(self):
@@ -434,7 +435,7 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
             if '/' in self.short_title and ' ' not in self.short_title:
                 i = self.short_title.rfind('/')
                 self.short_title = self.short_title[i+1:]
-            self.app.status.update(title=self.title)
+            self.app.status.update(title=self.searchTitle())
             categories = ['Code-Review']
             self.categories = sorted(categories)
             self.chooseColumns()
@@ -474,6 +475,8 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
         for key in unseen_keys:
             row = self.pr_rows[key]
             del self.pr_rows[key]
+        if self.search_pattern is not None:
+            self.refreshSearch()
 
     def chooseColumns(self):
         currently_enabled_columns = self.enabled_columns.copy()
@@ -491,10 +494,12 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
                     cols -= colinfo.spacing
                 else:
                     self.enabled_columns.discard(colinfo.name)
-        if currently_enabled_columns != self.enabled_columns:
-            self.header.updateColumns()
-            for key, value in self.pr_rows.items():
-                value.updateColumns()
+        if currently_enabled_columns == self.enabled_columns:
+            return False
+        self.header.updateColumns()
+        for row in self.pr_rows.values():
+            row.updateColumns()
+        return True
 
     def getQueryString(self):
         if self.repository_key is not None:
@@ -573,7 +578,7 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
             key = super().keypress(size, key)
         keys = self.app.input_buffer + [key]
         commands = self.app.config.keymap.getCommands(keys)
-        ret = self.handleCommands(commands)
+        ret = self.handleCommands(commands, size)
         if ret is True:
             if keymap.FURTHER_INPUT not in commands:
                 self.app.clearInputBuffer()
@@ -581,9 +586,10 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
         return key
 
     def onResize(self):
-        self.chooseColumns()
+        if self.chooseColumns() and self.search_pattern is not None:
+            self.refreshSearch()
 
-    def handleCommands(self, commands):
+    def handleCommands(self, commands, size):
         if keymap.TOGGLE_LIST_REVIEWED in commands:
             self.unreviewed = not self.unreviewed
             self.refresh()
@@ -715,10 +721,7 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
         if keymap.REOPEN_PR in commands:
             self.reopenPullRequest()
             return True
-        if keymap.INTERACTIVE_SEARCH in commands:
-            self.searchStart()
-            return True
-        return False
+        return self.handleSearchCommands(commands, size)
 
     def onSelect(self, button, pr_key):
         try:

@@ -1,7 +1,9 @@
 # Copyright The Hubtty Authors.
 
 from contextlib import nullcontext
+from datetime import datetime
 from functools import partial
+import re
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -34,6 +36,30 @@ def list_view(monkeypatch, request):
     app.config.pr_list_options = {'sort-by': 'number', 'reverse': False}
     monkeypatch.setattr(view_class, 'refresh', lambda self: None)
     return view_class(app, 'state:open') if view_class is PullRequestListView else view_class(app)
+
+
+@pytest.fixture
+def make_pr_list():
+    def make(rows, *, repository_key=None):
+        app = mock_app()
+        app.header = urwid.Text('Header')
+        app.input_buffer = []
+        app.suspend_fallback_key = None
+        app.config.keymap = keymap.KeyMap({})
+        app.config.size_column = {'type': 'graph', 'thresholds': [1, 10, 100, 1000]}
+        app.config.pr_list_options = {'sort-by': 'number', 'reverse': False}
+        app.loop.screen.get_cols_rows.return_value = (120, 10)
+        app.time.side_effect = lambda value: value
+        prs = [SimpleNamespace(
+            key=i, number=i, reviewed=False, hidden=False, starred=False, held=False,
+            title=title, repository=SimpleNamespace(name=repository), author_name='Author',
+            branch=branch, updated=datetime(2025, 1, 1), additions=0, deletions=0,
+            commits=[SimpleNamespace(sha='abc', key=i)], getReviewState=lambda: None,
+        ) for i, (title, repository, branch) in enumerate(rows, start=1)]
+        app.db.getSession.return_value = nullcontext(Mock(getPullRequests=Mock(return_value=prs)))
+        return PullRequestListView(app, 'state:open', repository_key=repository_key)
+
+    return make
 
 
 def test_list_wheel_scrolls_over_header_and_rows_without_keyboard_input(list_view):
@@ -100,6 +126,237 @@ def test_ctrl_z_suspends_without_ending_list_search(list_view, monkeypatch):
     app.loop.process_input(['t'])
     assert view.search == 'match t'
     assert view.results == [1]
+
+
+@pytest.mark.parametrize('bindings,start,advance,back', [
+    ({}, 'ctrl s', 'f3', 'shift f3'), (keymap.VI_KEYMAP, '/', 'n', 'N'),
+])
+def test_search_navigation_wraps_in_lists(list_view, bindings, start, advance, back):
+    view = list_view
+    view.title = 'Results'
+    view.app.config.keymap = keymap.KeyMap(bindings)
+    view.app.suspend_fallback_key = None
+    view.listbox.body.extend(mywid.SearchableText(text) for text in ('Needle 1', 'other', 'Needle 2', 'Needle 3'))
+    view.listbox.set_focus(1)
+
+    for key in (advance, back):
+        assert view.keypress(SIZE, key) == key
+        assert view.listbox.focus_position == 1
+    for key in (start, *'Needle', 'enter'):
+        assert view.keypress(SIZE, key) is None
+    assert view.search is None
+    for key, position in ((back, 0), (back, 3), (back, 2), (back, 0), (advance, 2),
+                          (advance, 3), (advance, 0)):
+        assert view.keypress(SIZE, key) is None
+        assert view.listbox.focus_position == position
+        for match in view.results:
+            style = 'current-search-result' if match == position else 'search-result'
+            assert view.listbox.body[match].get_text()[1][0] == (style, 6)
+
+    view.keypress(SIZE, start)
+    assert not view.results
+    assert all(not row.get_text()[1] for row in view.listbox.body)
+
+
+@pytest.mark.parametrize('repository_key', [1, None], ids=['single-repo', 'multi-repo'])
+def test_pr_list_search_ignores_hidden_repository_column(make_pr_list, repository_key):
+    rows = [('Fix pagination', 'gophercloud/gophercloud', 'main'),
+            ('Update gopher examples', 'gophercloud/gophercloud', 'main')]
+    if repository_key is None:
+        rows.append(('Fix logging', 'owner/other', 'main'))
+    view = make_pr_list(rows, repository_key=repository_key)
+
+    for key in ('ctrl s', *'gopher', 'enter'):
+        assert view.keypress(SIZE, key) is None
+
+    first, second = view.listbox.body[:2]
+    assert second.title.search_spans
+    if repository_key is None:
+        assert 'Repository' in view.enabled_columns
+        assert view.results == [0, 1]
+        assert first.repository.search_spans
+        assert second.repository.search_spans
+        view.app.status.update.assert_called_with(title='Search: gopher · 2 matches')
+    else:
+        assert 'Repository' not in view.enabled_columns
+        assert view.results == [1]
+        assert not first.repository.search_spans
+        assert not second.repository.search_spans
+        view.app.status.update.assert_called_with(title='Search: gopher · 1 match')
+        assert view.keypress(SIZE, 'f3') is None
+        assert view.listbox.focus is second
+
+
+def test_pr_list_search_refreshes_when_resize_changes_columns(make_pr_list):
+    view = make_pr_list([('Fix pagination', 'owner/project', 'gopher'),
+                         ('Update gopher examples', 'owner/project', 'main')], repository_key=1)
+    first, second = view.listbox.body
+    assert 'Branch' in view.enabled_columns
+    for key in ('ctrl s', *'gopher', 'enter', 'f3'):
+        assert view.keypress(SIZE, key) is None
+    assert view.listbox.focus is first
+    assert first.branch.get_text()[1] == [('current-search-result', 6)]
+    view.app.status.update.assert_called_with(title='Search: gopher · 1 of 2')
+
+    view.app.loop.screen.get_cols_rows.return_value = (52, 10)
+    view.onResize()
+    assert 'Branch' not in view.enabled_columns
+    assert view.results == [1]
+    assert not first.branch.search_spans
+    assert not first.branch.get_text()[1]
+    view.app.status.update.assert_called_with(title='Search: gopher · 1 match')
+    assert view.keypress((52, 10), 'f3') is None
+    assert view.listbox.focus is second
+
+    view.app.loop.screen.get_cols_rows.return_value = (120, 10)
+    view.onResize()
+    assert 'Branch' in view.enabled_columns
+    assert view.results == [0, 1]
+    assert first.branch.get_text()[1] == [('search-result', 6)]
+    view.app.status.update.assert_called_with(title='Search: gopher · 2 of 2')
+    assert view.keypress(SIZE, 'f3') is None
+    assert view.listbox.focus is first
+
+
+@pytest.mark.parametrize('mode,lowercase,mixed_case', [
+    ('sensitive', [0], [1]),
+    ('insensitive', [0, 1, 2], [0, 1, 2]),
+    ('smartcase', [0, 1, 2], [1]),
+])
+def test_list_search_case(list_view, mode, lowercase, mixed_case):
+    view = list_view
+    view.title = 'Results'
+    view.app.config.keymap = keymap.KeyMap({})
+    view.app.config.search_case = mode
+    view.app.suspend_fallback_key = None
+    view.listbox.body.extend(mywid.SearchableText(text) for text in (
+        'é.a', 'É.a', 'É.A', 'Éxa',
+    ))
+    for query, results in (('é.a', lowercase), ('É.a', mixed_case)):
+        view.listbox.set_focus(0)
+        for key in ('ctrl s', *query, 'enter'):
+            assert view.keypress(SIZE, key) is None
+        assert view.results == results
+        for position in results:
+            assert view.keypress(SIZE, 'f3') is None
+            assert view.listbox.focus_position == position
+            assert view.listbox.focus.get_text()[1] == [('current-search-result', 3)]
+
+
+def test_f3_custom_command_only_runs_without_a_query(list_view):
+    view = list_view
+    view.title = 'Results'
+    app = view.app
+    app.config.keymap = keymap.KeyMap({})
+    app.config.dashboards = {}
+    command = {'key': 'f3', 'command': ['echo', 'custom']}
+    app.config.custom_commands = {'f3': command}
+    app.suspend_fallback_key = None
+    view.listbox.body.append(mywid.SearchableText('match'))
+    loop = urwid.MainLoop(view, screen=ScriptedScreen(size=SIZE),
+                          unhandled_input=partial(App.unhandledInput, app))
+
+    loop.process_input(['f3'])
+    app.runCustomCommand.assert_called_once_with(command)
+    app.runCustomCommand.reset_mock()
+
+    loop.process_input(['ctrl s', *'match', 'enter', 'f3'])
+    assert view.search_result_index == 0
+    app.runCustomCommand.assert_not_called()
+
+    loop.process_input(['esc', 'f3'])
+    app.runCustomCommand.assert_called_once_with(command)
+
+
+def test_search_header_shows_count_and_position(list_view):
+    view = list_view
+    view.title = 'Results'
+    view.app.config.keymap = keymap.KeyMap({})
+    view.app.suspend_fallback_key = None
+    first, second = [mywid.SearchableText(text) for text in ('readme', 'reader')]
+    view.listbox.body.extend((first, second))
+    view.listbox.set_focus(0)
+
+    for key in ('ctrl s', *'read'):
+        view.keypress(SIZE, key)
+    view.app.status.update.assert_called_with(title='Search: read · 2 matches')
+    view.keypress(SIZE, 'z')
+    view.app.status.update.assert_called_with(title='Search: readz · No matches')
+    view.keypress(SIZE, 'backspace')
+    view.keypress(SIZE, 'enter')
+    view.app.status.update.assert_called_with(title='Search: read · 2 matches')
+    view.keypress(SIZE, 'f3')
+    view.app.status.update.assert_called_with(title='Search: read · 1 of 2')
+    view.keypress(SIZE, 'shift f3')
+    view.app.status.update.assert_called_with(title='Search: read · 2 of 2')
+    view.listbox.body.remove(second)
+    view.refreshSearch()
+    view.app.status.update.assert_called_with(title='Search: read · 1 match')
+
+
+@pytest.mark.parametrize('finish', [False, True], ids=['while-typing', 'after-enter'])
+def test_escape_clears_the_search_without_leaving_the_screen(list_view, finish):
+    view = list_view
+    view.title = 'Results'
+    view.app.config.keymap = keymap.KeyMap({})
+    view.app.suspend_fallback_key = None
+    view.listbox.body.extend(mywid.SearchableText(text) for text in ('match one', 'match two'))
+    view.listbox.set_focus(0)
+    for key in ('ctrl s', *'match', 'f3'):
+        assert view.keypress(SIZE, key) is None
+    if finish:
+        assert view.keypress(SIZE, 'enter') is None
+        assert view.search is None
+        assert view.search_result_index == 0
+        assert len(view.results) == 2
+
+    assert view.keypress(SIZE, 'esc') is None
+    assert view.search is None
+    assert view.search_pattern is None
+    assert not view.results
+    assert view.last_search_result is None
+    assert all(not row.get_text()[1] for row in view.listbox.body)
+    view.app.status.update.assert_called_with(title='Results')
+    assert view.keypress(SIZE, 'esc') == 'esc'
+
+
+def test_next_match_uses_current_rows_after_reordering(list_view):
+    view = list_view
+    view.title = 'Results'
+    view.app.config.keymap = keymap.KeyMap({})
+    view.app.suspend_fallback_key = None
+    first, second, third = [mywid.SearchableText(f'match {i}') for i in range(3)]
+    view.listbox.body.extend((first, second, third))
+    view.listbox.set_focus(0)
+    for key in ('ctrl s', *'match', 'enter', 'f3'):
+        view.keypress(SIZE, key)
+    assert view.listbox.focus is first
+
+    view.listbox.body[:] = [third, first, second]
+    view.keypress(SIZE, 'f3')
+    assert view.listbox.focus is second
+    assert view.listbox.focus_position == 2
+
+    view.listbox.body[:] = [mywid.SearchableText('other'), third]
+    third.set_text('updated match')
+    view.keypress(SIZE, 'f3')
+    assert view.listbox.focus is third
+    assert third.get_text()[1][-1] == ('current-search-result', 5)
+
+    view.listbox.body.remove(third)
+    view.keypress(SIZE, 'f3')
+    assert view.results == []
+
+
+def test_vi_pr_navigation_does_not_share_the_next_match_key():
+    vi = keymap.KeyMap(keymap.VI_KEYMAP)
+    assert vi.getCommands(['n']) == [keymap.NEXT_SEARCH_RESULT]
+    assert vi.getCommands(['N']) == [keymap.PREV_SEARCH_RESULT]
+    assert vi.getCommands([']', 'p']) == [keymap.NEXT_PR]
+    assert vi.getCommands(['[', 'p']) == [keymap.PREV_PR]
+    default = keymap.KeyMap({})
+    assert default.getCommands(['n']) == [keymap.NEXT_PR]
+    assert default.getCommands(['p']) == [keymap.PREV_PR]
 
 
 def test_list_scrollbar_supports_track_click_and_drag_even_when_idle():
@@ -173,7 +430,7 @@ def test_pr_detail_refresh_restores_focus_after_last_check_is_removed(monkeypatc
 
     monkeypatch.setattr('hubtty.view.pull_request.CommitRow', StubCommitRow)
     view = PullRequestView(app, 1)
-    assert view.results.selectable()
+    assert view.check_results.selectable()
     assert view.grid.contents[fallback][0].selectable()
     view.grid.focus_position = 3
     view.render(SIZE, focus=True)
@@ -181,8 +438,271 @@ def test_pr_detail_refresh_restores_focus_after_last_check_is_removed(monkeypatc
     commit.checks.clear()
     view.refresh()
 
-    assert not view.results.selectable()
+    assert not view.check_results.selectable()
     assert view.grid.focus_position == fallback
+
+
+@pytest.fixture
+def searchable_pr(monkeypatch):
+    app = mock_app()
+    app.header = urwid.Text('Header')
+    app.input_buffer = []
+    app.suspend_fallback_key = None
+    app.config.keymap = keymap.KeyMap({})
+    app.config.hide_generated_files = False
+    app.config.hide_comments = [re.compile('bot')]
+    app.config.reviewkeys = {}
+    app.time.side_effect = lambda timestamp: timestamp
+    commit = SimpleNamespace(key=1, sha='abcdef1', message='Needle commit', checks=[], files=[])
+    pr = Mock(number=1, title='Title', body='', branch='Needle-branch', state='open',
+              author_name='Author', commits=[commit], labels=[], approvals=[], messages=[])
+    pr.author.email = None
+    pr.repository.name = 'owner/repo'
+    commit.pull_request = pr
+    session = Mock()
+    session.getPullRequest.return_value = pr
+    app.db.getSession.return_value = nullcontext(session)
+    monkeypatch.setattr(PullRequestView, 'checkGitRepo', lambda self: None)
+    monkeypatch.setattr('hubtty.view.pull_request.gitrepo.get_repo', Mock())
+    view = PullRequestView(app, 1)
+    app.frame = urwid.Frame(view)
+    return view, pr
+
+
+@pytest.mark.parametrize('target', ['diff', 'repository'])
+@pytest.mark.parametrize('interaction', ['keyboard', 'mouse'])
+def test_pr_search_leaves_destination_title_intact(searchable_pr, monkeypatch, target, interaction):
+    view, _ = searchable_pr
+    app = view.app
+    app.screens = []
+    app._screenTitle = App._screenTitle
+    app.changeScreen = partial(App.changeScreen, app)
+    app.config.diff_view = 'side-by-side'
+    size = (80, 30)
+    destination = urwid.SolidFill()
+    destination.title = 'Diff destination' if target == 'diff' else 'Query destination'
+    if target == 'diff':
+        monkeypatch.setattr('hubtty.view.pull_request.view_side_diff.SideDiffView',
+                            Mock(return_value=destination))
+    else:
+        app.doSearch.side_effect = lambda query: app.changeScreen(destination)
+
+    for key in ('ctrl s', *'Needle', 'enter'):
+        assert view.keypress(size, key) is None
+    search_title = view.searchTitle()
+    if target == 'diff':
+        commit = view.commit_rows[1]
+        commit.expandContract(None)
+        view.listbox.set_focus(view.listbox.body.index(commit))
+        commit.pile.focus_position = 1
+        commit.more.focus_position = len(commit.more.contents) - 1
+        label = 'Diff'
+    else:
+        view.listbox.set_focus(0)
+        view.grid.focus_position = 0
+        info = view.grid.contents[0][0]._w
+        info.focus_position = 1
+        info.focus.focus_position = 1
+        label = 'owner/repo'
+
+    canvas = view.render(size, focus=True)
+    if interaction == 'keyboard':
+        assert view.keypress(size, 'enter') is None
+    else:
+        col, row = next((line.index(label), i) for i, line in enumerate(canvas.decoded_text) if label in line)
+        for event in ('mouse press', 'mouse release'):
+            view.mouse_event(size, event, urwid.MouseButton.LEFT, col, row, True)
+
+    if target == 'repository':
+        app.doSearch.assert_called_once_with('state:open repo:owner/repo')
+    assert app.frame.body is destination
+    app.status.update.assert_called_with(error=False, title=destination.title)
+    App.backScreen(app)
+    assert app.frame.body is view
+    app.status.update.assert_called_with(title=search_title)
+
+
+@pytest.mark.parametrize('width,bindings,start,advance,back', [
+    (70, {}, 'ctrl s', 'f3', 'shift f3'), (168, keymap.VI_KEYMAP, '/', 'n', 'N'),
+])
+def test_pr_search_reveals_matches_inside_wrapped_content(searchable_pr, width, bindings, start, advance, back):
+    view, pr = searchable_pr
+    view.app.config.keymap = keymap.KeyMap(bindings)
+    pr.body = '\n\n'.join([
+        *('Description filler ' * 8 for _ in range(10)),
+        'First [Nee](https://example.invalid/first)**dle** description',
+        *('More description filler ' * 8 for _ in range(10)),
+        'Second Needle description',
+    ])
+    view.refresh()
+    inline = SimpleNamespace(file=SimpleNamespace(path='code.py'),
+                             original_commit_id='abcdef1', original_line=30,
+                             message='Inline Needle comment')
+    view.listbox.body.append(pr_message(view.app, 'Review body', draft=False, comments=[inline]))
+    size = (width, 8)
+    view.app.config.search_case = 'smartcase'
+    for key in (start, *'needle', 'enter'):
+        assert view.keypress(size, key) is None
+    matches = ('Needle-branch', 'First Needle description', 'Second Needle description',
+               'Needle commit', 'Inline Needle comment')
+    jumps = [(advance, expected) for expected in (*matches, matches[0])]
+    jumps.extend((back, expected) for expected in reversed(matches))
+    for key, expected in jumps:
+        assert view.keypress(size, key) is None
+        canvas = view.render(size, focus=True)
+        highlighted = [attr.layers if isinstance(attr, urwid.LayeredAttr) else (attr,)
+                       for line, content in zip(canvas.decoded_text, canvas.content()) if expected in line
+                       for attr, _, text in content if b'Needle' in text]
+        assert any('current-search-result' in layers for layers in highlighted), expected
+    view.app.openURL.assert_not_called()
+
+
+def test_pr_search_excludes_clipped_branch_suffix(searchable_pr):
+    view, pr = searchable_pr
+    prefix = 'branch-' + 'x' * 55
+    pr.branch = prefix + 'needle'
+    view.refresh()
+    size = (49, 12)
+
+    for key in ('ctrl s', *'needle', 'enter', 'f3'):
+        assert view.keypress(size, key) is None
+    assert view.results == []
+    view.app.status.update.assert_called_with(title='Search: needle · No matches')
+
+    pr.branch = 'needle-' + prefix
+    view.refresh()
+    assert len(view.results) == 1
+    assert view.keypress(size, 'f3') is None
+    assert view.search_result_index == 0
+    assert any('needle-branch' in line for line in view.render(size, focus=True).decoded_text)
+
+
+def test_pr_search_anchors_partial_match_to_visible_text(searchable_pr):
+    view, pr = searchable_pr
+    pr.branch = 'needle' + 'x' * 43
+    view.branch_label.align = 'right'
+    view.refresh()
+    size = (60, 12)
+    for key in ('ctrl s', *'needle', 'enter', 'f3'):
+        assert view.keypress(size, key) is None
+    assert len(view.results) == 1
+    _, widget, start, anchor = view.results[0]
+    assert widget is view.branch_label and start == 0 and anchor == 2
+    canvas = view.render(size, focus=True)
+    assert any('current-search-result' in (attr.layers if isinstance(attr, urwid.LayeredAttr) else (attr,))
+               and text == b'edle' for line in canvas.content() for attr, _, text in line)
+
+
+def test_pr_search_rechecks_ellipsized_filename_on_resize(searchable_pr):
+    view, pr = searchable_pr
+    path = 'filename-' + 'x' * 35 + '-needle.py'
+    pr.commits[0].files = [SimpleNamespace(
+        status='modified', inserted=1, deleted=0, display_path=path,
+        draft_comments=[], current_comments=[],
+    )]
+    # Rebuild the commit row with the file, then expand it with the retained query.
+    view.listbox.body.remove(view.commit_rows.pop(1))
+    view.refresh()
+    commit = view.commit_rows[1]
+    view.listbox.set_focus(view.listbox.body.index(commit))
+    narrow, wide = (41, 14), (90, 14)
+
+    for key in ('ctrl s', *'needle', 'enter', 'enter'):
+        assert view.keypress(narrow, key) is None
+    assert commit.expanded
+    assert any('filename-' in line and '…' in line for line in view.render(narrow, focus=True).decoded_text)
+    assert view.results == []
+
+    view.render(wide, focus=True)
+    view.app.status.update.assert_called_with(title='Search: needle · 1 match')
+    assert view.keypress(wide, 'f3') is None
+    canvas = view.render(wide, focus=True)
+    assert any(path in line for line in canvas.decoded_text)
+    assert any('current-search-result' in (attr.layers if isinstance(attr, urwid.LayeredAttr) else (attr,))
+               and text == b'needle' for line in canvas.content() for attr, _, text in line)
+
+    view.render(narrow, focus=True)
+    assert not view.results
+    view.app.status.update.assert_called_with(title='Search: needle · No matches')
+
+
+@pytest.mark.parametrize('key,expected', [('f3', 'Next token'), ('shift f3', 'Previous token')])
+def test_first_pr_match_starts_inside_a_scrolled_description(searchable_pr, key, expected):
+    view, pr = searchable_pr
+    pr.body = '\n\n'.join([
+        'First token', *('Before' for _ in range(10)), 'Previous token',
+        'Scroll anchor', *('Between' for _ in range(10)), 'Next token',
+        *('After' for _ in range(10)), 'Last token',
+    ])
+    view.refresh()
+    size = (168, 8)
+    list_size = view._w.listbox_size(size, True)
+    view.listbox.set_focus(0)
+    view.listbox.calculate_visible(list_size, focus=True)
+    grid = view.grid.render(list_size[:1], focus=True)
+    anchor = next(i for i, line in enumerate(grid.decoded_text) if 'Scroll anchor' in line)
+    view.listbox.shift_focus(list_size, -anchor)
+    visible = view.render(size, focus=True).decoded_text
+    assert any('Scroll anchor' in line for line in visible)
+    assert not any('token' in line for line in visible)
+
+    for keypress in ('ctrl s', *'token', 'enter', key):
+        assert view.keypress(size, keypress) is None
+    assert any(expected in line for line in view.render(size, focus=True).decoded_text)
+    assert view.search_result_index == (2 if key == 'f3' else 1)
+
+
+def test_vi_pr_navigation_remains_available_after_a_search(searchable_pr):
+    view, _ = searchable_pr
+    app = view.app
+    app.config.keymap = keymap.KeyMap(keymap.VI_KEYMAP)
+    app.config.dashboards = {}
+    app.config.custom_commands = {}
+    app.getGlobalCommands.return_value = []
+    app.clearInputBuffer = partial(App.clearInputBuffer, app)
+    app.frame = urwid.Frame(body=view)
+    loop = urwid.MainLoop(app.frame, screen=ScriptedScreen(size=SIZE),
+                          unhandled_input=partial(App.unhandledInput, app))
+    adjacent = app.findPullRequestList.return_value
+    adjacent.getNextPullRequestKey.return_value = None
+    adjacent.getPrevPullRequestKey.return_value = None
+
+    loop.process_input(['/', *'Needle', 'enter', 'n'])
+    app.findPullRequestList.assert_not_called()
+    loop.process_input([']', 'p', '[', 'p'])
+    adjacent.getNextPullRequestKey.assert_called_once_with(1)
+    adjacent.getPrevPullRequestKey.assert_called_once_with(1)
+    assert app.input_buffer == []
+
+
+def test_pr_search_skips_hidden_comments_and_collapsed_details(searchable_pr):
+    view, pr = searchable_pr
+    pr.messages = [SimpleNamespace(
+        key=1, commit=pr.commits[0], author=SimpleNamespace(name='Bot', username='bot', email=None),
+        author_name='Bot', created=datetime(2025, 1, 1), draft=False, comments=[],
+        message='Visible token\n\n<details>\n<summary>More</summary>\n\nCollapsed token\n\n</details>',
+    )]
+    view.refresh()
+    size = (90, 10)
+    for key in ('ctrl s', *'token', 'enter', 'f3'):
+        view.keypress(size, key)
+    assert not view.results
+
+    view.keypress(size, 't')
+    assert len(view.results) == 1
+    view.keypress(size, 'f3')
+    assert any('Visible token' in line for line in view.render(size, focus=True).decoded_text)
+    message = view.message_rows[1].original_widget
+    section = message.pile.contents[1][0]
+    section.toggle(None)
+    view.keypress(size, 'f3')
+    assert len(view.results) == 2
+    assert any('Collapsed token' in line for line in view.render(size, focus=True).decoded_text)
+
+    section.toggle(None)
+    view.keypress(size, 'f3')
+    assert len(view.results) == 1
+    assert not any('Collapsed token' in line for line in view.render(size, focus=True).decoded_text)
 
 
 def test_pr_detail_wheel_reveals_markdown_without_activating_it(monkeypatch):

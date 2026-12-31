@@ -138,6 +138,7 @@ class ConfigSchema:
                            'reviewkeys': self.reviewkeys,
                            'custom-commands': self.custom_commands,
                            'pr-list-query': str,
+                           'search-case': v.Any('sensitive', 'insensitive', 'smartcase'),
                            'diff-default': v.Any('first-commit', 'full'),
                            'diff-view': str,
                            'syntax-highlighting': bool,
@@ -256,6 +257,7 @@ class Config:
                                 url=self.url + "{repository}/issues/{number}"))])))
 
         self.repository_pr_list_query = self.config.get('pr-list-query', 'state:open')
+        self.search_case = self.config.get('search-case', 'sensitive')
 
         self.diff_view = self.config.get('diff-view', 'side-by-side')
         self.diff_default = self.config.get('diff-default', 'first-commit')

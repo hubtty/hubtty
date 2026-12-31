@@ -675,9 +675,13 @@ class App:
             self.input_buffer = []
             self.status.update(message='')
 
+    @staticmethod
+    def _screenTitle(widget):
+        return widget.searchTitle() if isinstance(widget, mywid.Searchable) else widget.title
+
     def changeScreen(self, widget, push=True):
         self.log.debug("Changing screen to %s", widget)
-        self.status.update(error=False, title=widget.title)
+        self.status.update(error=False, title=self._screenTitle(widget))
         if push:
             self.screens.append(self.frame.body)
         self.clearInputBuffer()
@@ -699,7 +703,7 @@ class App:
                 break
         self.log.debug("Popping screen to %s", widget)
         if hasattr(widget, 'title'):
-            self.status.update(title=widget.title)
+            self.status.update(title=self._screenTitle(widget))
         self.clearInputBuffer()
         self.frame.body = widget
         self.refresh(force=True)

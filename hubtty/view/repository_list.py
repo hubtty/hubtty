@@ -228,6 +228,10 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
              "Rename selected repository topic"),
             (keymap.INTERACTIVE_SEARCH,
              "Interactive search"),
+            (keymap.NEXT_SEARCH_RESULT,
+             "Jump to the next search match"),
+            (keymap.PREV_SEARCH_RESULT,
+             "Jump to the previous search match"),
         ]
 
     def help(self):
@@ -344,7 +348,7 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
         else:
             self.title = 'All repositories'
             self.short_title = self.title[:]
-        self.app.status.update(title=self.title)
+        self.app.status.update(title=self.searchTitle())
         with self.app.db.getSession() as session:
             i = 0
             for repository in session.getRepositories(topicless=True,
@@ -370,6 +374,8 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
         while i < len(self.listbox.body):
             current_row = self.listbox.body[i]
             self._deleteRow(current_row)
+        if self.search_pattern is not None:
+            self.refreshSearch()
 
     def onSelect(self, button, data):
         repository_key, repository_name = data
@@ -553,14 +559,14 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
             key = super().keypress(size, key)
         keys = self.app.input_buffer + [key]
         commands = self.app.config.keymap.getCommands(keys)
-        ret = self.handleCommands(commands)
+        ret = self.handleCommands(commands, size)
         if ret is True:
             if keymap.FURTHER_INPUT not in commands:
                 self.app.clearInputBuffer()
             return None
         return key
 
-    def handleCommands(self, commands):
+    def handleCommands(self, commands, size):
         if keymap.TOGGLE_LIST_REVIEWED in commands:
             self.unreviewed = not self.unreviewed
             self.refresh()
@@ -599,7 +605,4 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
             self.app.status.update()
             self.refresh()
             return True
-        if keymap.INTERACTIVE_SEARCH in commands:
-            self.searchStart()
-            return True
-        return False
+        return self.handleSearchCommands(commands, size)

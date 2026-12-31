@@ -253,6 +253,10 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
         ] if not self._multi_commit else []) + [
             (keymap.INTERACTIVE_SEARCH,
              "Interactive search"),
+            (keymap.NEXT_SEARCH_RESULT,
+             "Jump to the next search match"),
+            (keymap.PREV_SEARCH_RESULT,
+             "Jump to the previous search match"),
             (keymap.TOGGLE_DIFF_VIEW,
              "Toggle between unified and side-by-side diff"),
             (keymap.TOGGLE_GENERATED_FILES,
@@ -297,6 +301,7 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
     def _init(self):
         del self._w.contents[:]
         self.searchInit()
+        self._search_results_dirty = True
         with self.app.db.getSession() as session:
             new_commit = session.getCommit(self.new_commit_key)
             old_comments = []
@@ -649,6 +654,8 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
             self.listbox.body.remove(chunk.button)
         else:
             chunk.button.update()
+        if self.search_pattern is not None:
+            self.refreshSearch()
 
     def makeContext(self, diff, old_ln, new_ln, header=False):
         old_key = None
@@ -689,6 +696,14 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
         #TODO
         pass
 
+    def refreshSearch(self, update_status=True):
+        super().refreshSearch(update_status)
+        self._search_results_dirty = False
+
+    def ensureSearchResults(self):
+        if self._search_results_dirty:
+            super().ensureSearchResults()
+
     def getContextAtTop(self, size, focus=True):
         middle, top, _ = self.listbox.calculate_visible(size, focus)
         if top and top[1]:
@@ -713,7 +728,10 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
             self.file_reminder.set('', '')
 
     def keypress(self, size, key):
+        old_focus = self.listbox.focus
         if self.searchKeypress(size, key):
+            if old_focus is not self.listbox.focus:
+                self._afterInput(self._w.listbox_size(size, True), old_focus)
             return None
 
         if key == self.app.suspend_fallback_key:
@@ -731,6 +749,10 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
             key = super().keypress(size, key)
         keys = self.app.input_buffer + [key]
         commands = self.app.config.keymap.getCommands(keys)
+        if self.handleSearchCommands(commands, size):
+            self.app.clearInputBuffer()
+            self._afterInput(self._w.listbox_size(size, True), old_focus)
+            return None
         self._afterInput(self._w.listbox_size(size, True), old_focus,
                          closing=keymap.PREV_SCREEN in commands)
         if keymap.NEXT_COMMIT in commands:
@@ -740,9 +762,6 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
         if keymap.PREV_COMMIT in commands:
             if not self._multi_commit:
                 self.moveCommit(-1)
-            return None
-        if keymap.INTERACTIVE_SEARCH in commands:
-            self.searchStart()
             return None
         if keymap.TOGGLE_DIFF_VIEW in commands:
             self.toggleDiffView()
@@ -776,7 +795,12 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
         pos = self.listbox.focus_position
         e = self.makeCommentEdit(self.listbox.body[pos])
         self.listbox.body.insert(pos+1, e)
+        self._search_results_dirty = True
         self.listbox.focus_position = pos+1
+
+    def removeCommentEdit(self, edit):
+        self.listbox.body.remove(edit)
+        self._search_results_dirty = True
 
     def cleanupEdit(self, edit):
         raise NotImplementedError

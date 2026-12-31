@@ -171,6 +171,10 @@ config file or the command line.
 
 Run ``hubtty --print-keymap`` for a list of commands that can be bound.
 
+The ``interactive-search``, ``next-search-result``, and
+``previous-search-result`` commands search within views.
+``pull-request-search`` opens the separate pull request query dialog.
+
 For example, if your terminal intercepts ``Ctrl+O``, move pull request search
 and interactive search to different keys:
 
@@ -178,7 +182,7 @@ and interactive search to different keys:
 
    keymaps:
      - name: terminal
-       pr-search: 'ctrl s'
+       pull-request-search: 'ctrl s'
        interactive-search: 'ctrl i'
    keymap: terminal
 
@@ -195,6 +199,19 @@ A configured ``keymap`` takes precedence over the command-line option.
 
 **keymap**
   Set the default keymap.
+
+.. _search-case:
+
+In-screen search
+++++++++++++++++
+
+**search-case**
+  Controls case matching in in-screen search, independently of the keymap.
+  Use ``sensitive`` (the default) to match case exactly, ``insensitive`` to
+  ignore case, or ``smartcase`` to match case exactly only when the query
+  contains an uppercase letter. For example, with ``smartcase``, ``readme``
+  matches ``README`` but ``Readme`` does not. This setting does not affect
+  pull request queries (``Ctrl+O``).
 
 Commentlinks
 ++++++++++++
