@@ -1,51 +1,57 @@
 Authentication
---------------
+==============
+
+Sign in with a device code
+--------------------------
+
+When no token is configured for the selected server, Hubtty starts GitHub's
+OAuth device flow. Open the verification URL it prints, enter the one-time
+code, and authorize Hubtty. The token is saved for future runs.
+
+An organization with OAuth app access restrictions may require an owner to
+approve Hubtty before it can access organization resources. See
+`GitHub's OAuth app approval guide`_. If reviews fail to upload, check the
+organization's policy and whether your account can review the pull request.
+
+.. _GitHub's OAuth app approval guide: https://docs.github.com/en/organizations/managing-oauth-access-to-your-organizations-data/approving-oauth-apps-for-your-organization
 
 .. _authentication-config-file:
 
-Configuration File
-~~~~~~~~~~~~~~~~~~
+Use a personal access token
+---------------------------
 
-Authentication information is stored in
-``$XDG_CONFIG_HOME/hubtty/hubtty_auth.yaml``, usually
-``~/.config/hubtty/hubtty_auth.yaml``.
+If you use a personal access token, follow `GitHub's token guide`_ to choose
+one that covers the repositories and actions you need and is allowed by your
+organization. Fine-grained tokens have limitations for workflows such as
+reviewing public repositories you don't belong to and reading check runs.
 
-The file has entries for the different servers the user has configured, with
-each one having an authentication token.
+For a classic token, choose ``public_repo`` for public repositories or ``repo``
+if you need private repository access. Hubtty's device flow also requests
+``read:org`` for organization access. See `GitHub's scope reference`_ for what
+these scopes allow. Personal access tokens are still subject to organization
+policies and may require approval or single sign-on authorization.
 
-Example:
+Store the token in ``~/.config/hubtty/hubtty_auth.yaml`` (or
+``$XDG_CONFIG_HOME/hubtty/hubtty_auth.yaml`` if ``XDG_CONFIG_HOME`` is set).
+The top-level key must match the server's ``name`` in ``hubtty.yaml``:
 
 .. code-block:: yaml
 
    github.com:
-     token: <your_token>
+     token: YOUR_TOKEN
 
-OAuth Device Flow vs Personal Access Token
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+This file contains the token in plain text. Keep it private (file mode
+``0600``) and don't commit it to a repository. To trigger device-code sign-in
+again, remove the token entry for the selected server and restart Hubtty.
 
-When Hubtty can't find the authentication token for a given server it
-implements the `Github OAuth device flow
-<https://docs.github.com/en/free-pro-team@latest/developers/apps/authorizing-oauth-apps#device-flow>`_
-to create an authentication token on the user's behalf. While convenient for
-out of the box experience, this token comes with certain limitations when it
-comes to posting content to Github: Hubtty can't submit reviews to repositories
-for which the parent organization has enabled third-party application
-restrictions without explicitly allowing Hubtty.
+.. _GitHub's token guide: https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens
+.. _GitHub's scope reference: https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/scopes-for-oauth-apps
 
-Personal access tokens don't have this limitation. It is thus recommended you
-`create yourself a personal access token
-<https://docs.github.com/en/free-pro-team@latest/github/authenticating-to-github/creating-a-personal-access-token>`_
-with the following permissions:
+Authenticate Git fetches
+------------------------
 
-* in the ``repo`` scope::
-
-     repo:status
-     public_repo
-
-* in the ``admin:org`` scope::
-
-     read:org
-
-The newly generated token should then be saved in the :ref:`authentication
-config file <authentication-config-file>` at
-``$XDG_CONFIG_HOME/hubtty/hubtty_auth.yaml``.
+The token above authenticates Hubtty's API requests. Git uses its own
+credentials when cloning or fetching. If the API can see a private
+repository but Git can't fetch it, check your HTTPS credentials or set
+``git-url: ssh://git@github.com`` in the server entry to use your GitHub SSH
+credentials. See :ref:`server-settings`.

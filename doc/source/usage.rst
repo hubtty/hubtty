@@ -1,107 +1,100 @@
 Usage
------
+=====
 
-After installing Hubtty, you should be able to run it by invoking
-``hubtty``.  If you installed it in a virtualenv, you can invoke it
-without activating the virtualenv with ``/path/to/venv/bin/hubtty``
-which you may wish to add to your shell aliases.  Use ``hubtty
---help`` to see a list of command line options available.
+The shortcuts below use the default keymap. Press ``F1`` for help on the
+current screen, or ``Esc`` to go back. See :doc:`installation` if you haven't
+set up Hubtty yet.
 
-Once Hubtty is running, you will need to start by subscribing to some
-repositories.  Use 'L' to list all of the repositories and then 's' to
-subscribe to the ones you are interested in.  Hit 'L' again to shrink
-the list to your subscribed repositories.
+Subscribe to repositories
+-------------------------
 
-In general, pressing the F1 key will show help text on any screen, and
-ESC will take you to the previous screen.
+1. Press ``L`` on the repository list to show all discovered repositories.
+2. Highlight a repository and press ``s`` to subscribe. Hubtty queues a sync
+   for its pull requests. Press ``L`` again to return to the subscribed view.
+3. When the pull requests are available, press ``Enter`` on the repository,
+   then ``Enter`` on a pull request to open it.
 
-Hubtty works seamlessly offline or online.  All of the actions that it
-performs are first recorded in a local database (in ``$XDG_DATA_HOME/hubtty/hubtty.db``
-by default), and are then transmitted to Github.  If Hubtty is unable
-to contact Github for any reason, it will continue to operate against
-the local database, and once it re-establishes contact, it will
-process any pending changes.
+The subscribed view initially shows only repositories with unreviewed pull
+requests. Press lowercase ``l`` to include subscriptions with nothing new.
+If the repository doesn't appear in the all-repositories view after the
+initial sync, add its ``OWNER/REPO`` name under ``additional-repositories``
+in your :ref:`server-settings` and restart Hubtty.
 
-The status bar at the top of the screen displays the current number of
-outstanding tasks that Hubtty must perform in order to be fully up to
-date.  Some of these tasks are more complicated than others, and some
-of them will end up creating new tasks (for instance, one task may be
-to search for new pull requests in a repository which will then produce
-5 new tasks if there are 5 new pull requests).
+Review changes
+--------------
 
-If Hubtty is offline, it will so indicate in the status bar.  It will
-retry requests if needed, and will switch between offline and online
-mode automatically.
+* Press ``d`` from the pull request to open the first commit's diff, or ``D``
+  to choose a commit range. See :ref:`diff-settings` to change the default
+  for ``d``.
+* To add an inline comment, focus a diff line and press ``Enter``. Inline
+  comments are saved as local drafts until you submit a review.
+* Return to the pull request and press ``r``. Choose **Comment**, **Approve**,
+  or **Request Changes**, add a message, and select **Save** to queue the
+  review and its inline comments for upload. **Save and Merge**, when
+  available, also starts the merge workflow. Use **Save** to review without
+  merging.
 
-To inspect what Hubtty is doing behind the scenes, press `Ctrl+T` to
-open the sync task queue viewer.  It shows the currently running task
-and all queued tasks grouped by priority.  The "Sync" indicator in the
-header bar is also clickable and opens the same dialog.
+Find pull requests
+------------------
 
-If you review a pull request while offline with a positive vote, and someone
-else leaves a negative vote on that pull request before Hubtty is able to
-upload your review, Hubtty will detect the situation and mark the pull request
-as "held" so that you may re-inspect the pull request and any new comments
-before uploading the review.  The status bar will alert you to any held pull
-requests and direct you to a list of them (the `F12` key by default).  When
-viewing a pull request, the "held" flag may be toggled with the exclamation key
-(`!`).  Once held, a pull request must be explicitly un-held in this manner for
-your review to be uploaded.
+Press ``Ctrl+O`` to search the local pull request cache. For example, use
+``author:self state:open`` for your open pull requests or
+``is:open is:reviewer`` for open pull requests you've already reviewed. Use :ref:`dashboards` to bind queries you run often to a key.
 
-If Hubtty encounters an error, this will also be indicated in the status bar.
-You may wish to examine ``$XDG_DATA_HOME/hubtty/hubtty.log`` to see what the
-error was.  In many cases, Hubtty can continue after encountering an error.
-The error flag will be cleared when you leave the current screen.
+Track sync and work offline
+---------------------------
 
-Diff views support both side-by-side and unified layouts.  The default
-can be set with the ``diff-view`` configuration option.  While viewing
-a diff, press the `toggle diff view` key (`F2` in the default keymap,
-`td` in the vi keymap) to switch between the two layouts at runtime
-without changing the configuration file.
+The **Sync** counter reports outstanding tasks, and the status bar shows
+**Offline** when Hubtty loses its connection. You can browse cached pull
+requests and diffs, write comments, and queue reviews while offline. Hubtty
+processes pending changes when it can connect again.
 
-To select terminal text for copying to the clipboard, hold Shift while
-dragging. Dragging without Shift in a text field selects text inside
-the editor instead.
+Press ``Ctrl+T`` or click **Sync** to inspect the running task and the queues
+by priority. If the status bar shows an error, check
+``$XDG_DATA_HOME/hubtty/hubtty.log`` (normally
+``~/.local/share/hubtty/hubtty.log``). The log is overwritten when Hubtty
+starts, so inspect or copy it before restarting.
 
-By default, Ctrl+Z undoes and Ctrl+R redoes edits in the focused text
-field. Outside text fields, Ctrl+R still refreshes where available.
-See F1 help for more editing shortcuts.
+Held reviews
+~~~~~~~~~~~~
 
-Commit Range Diffs (Interdiff)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Hubtty can hold a pending review if another reviewer requests changes on the
+same commit before your review is uploaded. Press ``F12`` to list held pull
+requests. After inspecting the new feedback, press ``!`` in the pull request
+view to release the hold and let Hubtty upload the pending review. The same
+key can hold a pull request manually.
 
-Hubtty supports viewing diffs for arbitrary ranges of commits within a
-pull request.  Press `D` in the pull request view or any diff view to
-open the commit range dialog.  Select the starting ("From") and ending
-("To") commits, then press Diff to display the combined diff for that
-range.  Selecting "Base" as the starting point diffs from the PR base
-to the chosen commit.
+Read diffs
+----------
 
-In the diff view, the "Commit (1/N)" label at the top is clickable and
-also opens the commit range dialog.  Individual commit entries listed
-below it can be clicked (or activated with Enter) to expand and show
-the full commit message, rendered with markdown and commentlinks.
-In single-commit view, the commit message is expanded by default.
+Press ``F2`` in a diff to switch between side-by-side and unified layouts
+(``t`` then ``d`` in the vi keymap). Set ``diff-view`` in :ref:`diff-settings`
+to choose the layout used when a diff first opens.
 
-The `diff-default` configuration option controls the default behavior
-of the `d` key in the pull request view (see the configuration
-documentation for details).
+Commit ranges
+~~~~~~~~~~~~~
 
-Generated Files
+Press ``D`` from a pull request or an open diff to choose starting (**From**)
+and ending (**To**) commits, then select **Diff**. Select **Base** as the
+starting point to diff from the pull request base to the chosen commit.
+
+You can also click the **Commit (1/N)** label in the diff to open the range
+dialog. Click an individual commit entry, or focus it and press ``Enter``, to
+expand its message. Single-commit diffs show the commit message by default.
+
+Generated files
 ~~~~~~~~~~~~~~~
 
-Hubtty automatically detects generated files and collapses their diffs
-by default.  Generated files still appear in the diff view with their
-filename and a ``[generated]`` marker, but the diff chunks are hidden.
-In the pull request view, generated files are grouped into a single
-summary row.
+Hubtty collapses generated diffs by default and marks the filenames with
+``[generated]``. The pull request view groups these files in a summary row.
+Press ``G`` in a diff (``t`` then ``g`` in the vi keymap) to show or hide the
+collapsed content. See :ref:`diff-settings` for how generated files are
+identified and how to change the default.
 
-Press ``G`` (or ``t g`` in vi mode) in the diff view to toggle
-expansion of generated file diffs.
+Editing and selecting text
+--------------------------
 
-Generated files are identified from three sources: ``.gitattributes``
-entries with ``linguist-generated``, built-in heuristic patterns for
-commonly generated files (lock files, protobuf output, minified assets,
-etc.), and user-supplied glob patterns.  See the ``hide-generated-files``
-and ``generated-files`` options in the configuration documentation for
-details.
+Hold ``Shift`` while dragging to select text for copying with the terminal.
+Dragging without ``Shift`` in a text field selects text inside the editor.
+Use ``Ctrl+Z`` to undo and ``Ctrl+R`` to redo in a focused editor. Outside a
+text field, ``Ctrl+R`` refreshes on screens that support it.
