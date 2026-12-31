@@ -127,6 +127,18 @@ def test_search_navigation_wraps_in_diffs(diff_view, bindings, start, advance, b
                    for line in canvas.content() for attr, _, _ in line)
 
 
+@pytest.mark.parametrize('key,which', [('f3', 1), ('shift f3', 0)])
+def test_first_diff_match_starts_from_the_focused_row(diff_view, key, which):
+    view = diff_view
+    for keypress in ('ctrl s', *'new 24', 'enter'):
+        view.keypress(SIZE, keypress)
+    first, _ = view.results
+    view.listbox.set_focus(first + 1)
+    view.render(SIZE, focus=True)
+    view.keypress(SIZE, key)
+    assert view.listbox.focus_position == view.results[which]
+
+
 def test_next_match_uses_current_diff_rows_after_inserting_an_editor(diff_view):
     view = diff_view
     for key in ('ctrl s', *'new 24', 'enter', 'f3'):

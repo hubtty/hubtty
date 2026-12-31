@@ -557,29 +557,33 @@ def compileSearchPattern(query, mode):
 
 class SearchableText(urwid.Text):
     _search_style = None
-    _search_offset = None
+    _mark_search_layout = False
 
     def set_text(self, markup):
         super().set_text(markup)
         self._base_attrs = self._attrib
         previous = self._search_style
         self._search_style = None
-        self.search_offsets = []
+        self.search_spans = []
         if previous is not None and previous[0]:
             self.search(*previous)
 
+    @property
+    def search_offsets(self):
+        return [start for start, _ in self.search_spans]
+
     def search(self, pattern, attribute, current_offset=None):
         if self._search_style == (pattern, attribute, current_offset):
-            return bool(self.search_offsets)
+            return bool(self.search_spans)
         self._search_style = (pattern, attribute, current_offset)
-        self.search_offsets = []
+        self.search_spans = []
         ranges = []
         current = None
         if pattern is not None and isinstance(self._text, str):
             match = pattern.search(self._text)
             while match is not None:
                 start, end = match.span()
-                self.search_offsets.append(start)
+                self.search_spans.append((start, end))
                 if start == current_offset:
                     current = (start, end)
                 # Keep overlapping matches as separate targets but paint their union.
@@ -617,20 +621,19 @@ class SearchableText(urwid.Text):
         if self._attrib != attrs:
             self._attrib = attrs
             self._invalidate()
-        return bool(self.search_offsets)
+        return bool(self.search_spans)
 
-    def setSearchTarget(self, offset):
-        self._search_offset = offset
+    def markSearchLayout(self, enabled):
+        self._mark_search_layout = enabled
         self._invalidate()
 
     def render(self, size, focus=False):
         canvas = super().render(size, focus)
-        if self._search_offset is not None and canvas.cols() and canvas.rows():
+        if self._mark_search_layout and canvas.cols() and canvas.rows():
             layout = self.get_line_translation(canvas.cols())
-            _, row = calc_coords(self._text, layout, self._search_offset)
-            # Parent canvases translate the coordinates without moving the terminal cursor.
+            # Parent canvases translate the layout origin without moving the terminal cursor.
             canvas = urwid.CompositeCanvas(canvas)
-            canvas.coords[SEARCH_TARGET] = (0, row, None)
+            canvas.coords[SEARCH_TARGET, self] = (0, 0, (canvas.cols(), layout))
         return canvas
 
 class Searchable:
@@ -739,13 +742,28 @@ class Searchable:
     def focusSearchResult(self, size, result):
         self.listbox.set_focus(result)
 
+    def searchResultPosition(self, result):
+        return result
+
+    def firstSearchResultAtPosition(self, position, direction):
+        indexes = range(len(self.results))
+        if direction < 0:
+            indexes = reversed(indexes)
+        for index in indexes:
+            if direction * (self.searchResultPosition(self.results[index]) - position) >= 0:
+                return index
+        return 0 if direction > 0 else len(self.results) - 1
+
+    def firstSearchResultIndex(self, size, direction):
+        return self.firstSearchResultAtPosition(self.listbox.focus_position, direction)
+
     def moveSearchResult(self, size, direction):
         if self.search_pattern is None:
             return
         self.refreshSearch(update_status=False)
         if self.results:
             if self.search_result_index is None:
-                index = 0 if direction > 0 else len(self.results) - 1
+                index = self.firstSearchResultIndex(size, direction)
             else:
                 index = (self.search_result_index + direction) % len(self.results)
             dest = self.results[index]

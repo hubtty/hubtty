@@ -18,9 +18,12 @@ import datetime
 import logging
 import os
 import textwrap
+from bisect import bisect_left
 from functools import partial
+from itertools import groupby
 
 import urwid
+from urwid.text_layout import LayoutSegment, calc_coords, trim_line
 from urwid.widget.table import TableColumn, TableLayout
 
 from hubtty import gitrepo
@@ -970,18 +973,27 @@ class PrDescriptionBox(urwid.WidgetWrap):
 
 
 class PullRequestListBox(urwid.ListBox):
+    def searchLayouts(self, width, position, widgets):
+        for widget in widgets:
+            widget.markSearchLayout(True)
+        try:
+            canvas = self.body[position].render((width,), focus=True)
+        finally:
+            for widget in widgets:
+                widget.markSearchLayout(False)
+        return {widget: canvas.coords[mywid.SEARCH_TARGET, widget]
+                for widget in widgets if (mywid.SEARCH_TARGET, widget) in canvas.coords}
+
     def revealSearchMatch(self, size, position, widget, offset):
         if not all(size):
             self.set_focus(position)
             return
         middle, _, _ = self.calculate_visible(size, focus=True)
-        widget.setSearchTarget(offset)
-        try:
-            canvas = self.body[position].render(size[:1], focus=True)
-            marker = canvas.coords.get(mywid.SEARCH_TARGET)
-        finally:
-            widget.setSearchTarget(None)
-        row = marker[1] if marker is not None else 0
+        marker = self.searchLayouts(size[0], position, (widget,)).get(widget)
+        row = 0
+        if marker is not None:
+            _, origin, (_, layout) = marker
+            row = origin + calc_coords(widget.get_text()[0], layout, offset)[1]
         if middle is not None and position == middle[2] and 0 <= middle[0] + row < size[1]:
             return
         self.change_focus(size, position, -row, snap_rows=0)
@@ -1250,6 +1262,7 @@ class PullRequestView(urwid.WidgetWrap, mywid.Searchable):
         self.app = app
         self.searchInit()
         self._highlighted_widgets = set()
+        self._search_width = None
         self.pr_key = pr_key
         self.commit_rows = {}
         self.message_rows = {}
@@ -1615,16 +1628,60 @@ class PullRequestView(urwid.WidgetWrap, mywid.Searchable):
             case urwid.WidgetWrap():
                 yield from PullRequestView._searchableText(widget._w)
 
+    @staticmethod
+    def _visibleSearchAnchors(widget, layout_marker, width):
+        if layout_marker is None:
+            return {}
+        col, _, (cols, layout) = layout_marker
+        left, right = max(0, -col), min(cols, width - col)
+        if left >= right:
+            return {}
+        text, _ = widget.get_text()
+        # Use the same clipping as the text canvas, ignoring inserted ellipses
+        # and padding. These segments have no visible source text.
+        visible = []
+        for line in layout:
+            for part in trim_line(line, text, left, right):
+                segment = LayoutSegment(part)
+                if segment.end is not None:
+                    visible.append((segment.offs, segment.end))
+
+        anchors = {}
+        index = 0
+        for start, end in widget.search_spans:
+            while index < len(visible) and visible[index][1] <= start:
+                index += 1
+            if index < len(visible) and visible[index][0] < end:
+                anchors[start] = max(start, visible[index][0])
+        return anchors
+
     def findSearchResults(self):
         results = []
         highlighted = set()
         current_widget, current_offset = self.last_search_result or (None, None)
+        width = self._search_width
         for position, row in enumerate(self.listbox.body):
+            candidates = []
             for widget in self._searchableText(row):
                 offset = current_offset if widget is current_widget else None
                 if widget.search(self.search_pattern, mywid.SEARCH_RESULT, offset):
+                    candidates.append(widget)
+            clipped = {widget for widget in candidates if widget.wrap in ('clip', 'ellipsis')}
+            layouts = self.listbox.searchLayouts(width, position, clipped) if width and clipped else {}
+            for widget in candidates:
+                if widget in clipped and width is not None:
+                    anchors = self._visibleSearchAnchors(widget, layouts.get(widget), width)
+                else:
+                    anchors = {start: start for start, _ in widget.search_spans}
+                if widget is current_widget and current_offset not in anchors:
+                    self.last_search_result = None
+                    if anchors:
+                        widget.search(self.search_pattern, mywid.SEARCH_RESULT)
+                if anchors:
                     highlighted.add(widget)
-                    results.extend((position, widget, start) for start in widget.search_offsets)
+                    results.extend((position, widget, start, anchor) for start, anchor in anchors.items())
+                else:
+                    widget.search(None, mywid.SEARCH_RESULT)
         for widget in self._highlighted_widgets - highlighted:
             widget.search(None, mywid.SEARCH_RESULT)
         self._highlighted_widgets = highlighted
@@ -1635,12 +1692,55 @@ class PullRequestView(urwid.WidgetWrap, mywid.Searchable):
         return widget.search(self.search_pattern, mywid.SEARCH_RESULT, offset if current else None)
 
     def searchResultKey(self, result):
-        return result[1:]
+        return result[1:3]
 
     def focusSearchResult(self, size, result):
-        self.listbox.revealSearchMatch(self._w.listbox_size(size, True), *result)
+        position, widget, _, anchor = result
+        self.listbox.revealSearchMatch(self._w.listbox_size(size, True), position, widget, anchor)
+
+    def searchResultPosition(self, result):
+        return result[0]
+
+    def firstSearchResultIndex(self, size, direction):
+        size = self._w.listbox_size(size, True)
+        if not all(size):
+            return super().firstSearchResultIndex(size, direction)
+        middle, _, _ = self.listbox.calculate_visible(size, focus=True)
+        view_offset, _, position, _, _ = middle
+        matches = [(i, widget, anchor) for i, (pos, widget, _, anchor) in enumerate(self.results)
+                   if pos == position]
+        if matches:
+            layouts = self.listbox.searchLayouts(size[0], position, {widget for _, widget, _ in matches})
+            edge = 0 if direction > 0 else size[1] - 1
+            ordered = matches if direction > 0 else reversed(matches)
+            for widget, group in groupby(ordered, key=lambda match: match[1]):
+                if widget not in layouts:
+                    continue
+                _, origin, (_, layout) = layouts[widget]
+                text, _ = widget.get_text()
+                entries = list(group)
+
+                def match_row(match):
+                    return direction * (view_offset + origin + calc_coords(text, layout, match[2])[1])
+
+                index = bisect_left(entries, direction * edge, key=match_row)
+                if index < len(entries):
+                    return entries[index][0]
+        return self.firstSearchResultAtPosition(position + direction, direction)
+
+    def _updateSearchWidth(self, size, focus):
+        width = self._w.listbox_size(size, focus)[0]
+        if width != self._search_width:
+            self._search_width = width
+            if self.search_pattern is not None:
+                self.refreshSearch(update_status=self.app.frame.body is self)
+
+    def render(self, size, focus=False):
+        self._updateSearchWidth(size, focus)
+        return super().render(size, focus)
 
     def mouse_event(self, size, event, button, col, row, focus):
+        self._updateSearchWidth(size, focus)
         handled = super().mouse_event(size, event, button, col, row, focus)
         if (handled and button == urwid.MouseButton.LEFT and self.search_pattern is not None
                 and self.app.frame.body is self):
@@ -1648,6 +1748,7 @@ class PullRequestView(urwid.WidgetWrap, mywid.Searchable):
         return handled
 
     def keypress(self, size, key):
+        self._updateSearchWidth(size, True)
         if self.searchKeypress(size, key):
             return None
         if not self.app.input_buffer:

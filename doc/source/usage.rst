@@ -51,8 +51,9 @@ use :ref:`search-case` to change it. Press ``F3`` (``n`` in the vi keymap) for
 the next match or ``Shift+F3`` (``N`` in the vi keymap) for the previous match.
 The header shows the match count as you type and your position after each
 jump. Lists and diffs count matching rows; pull request details count
-individual occurrences. Jumps wrap in both directions, and the current match is highlighted
-separately from the other matches. In pull request details, hidden comments
+individual occurrences. The first jump starts from the current view rather than the beginning
+or end of the screen. Jumps wrap in both directions, and the current match
+is highlighted separately from the other matches. In pull request details, hidden comments
 and collapsed sections aren't searched until you reveal them.
 
 In pull request details, ``n`` and ``p`` still go to the next and previous pull

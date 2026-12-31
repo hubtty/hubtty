@@ -121,8 +121,8 @@ def test_search_navigation_wraps_in_lists(list_view, bindings, start, advance, b
     for key in (start, *'Needle', 'enter'):
         assert view.keypress(SIZE, key) is None
     assert view.search is None
-    for key, position in ((back, 3), (back, 2), (back, 0), (back, 3), (advance, 0),
-                          (advance, 2), (back, 0)):
+    for key, position in ((back, 0), (back, 3), (back, 2), (back, 0), (advance, 2),
+                          (advance, 3), (advance, 0)):
         assert view.keypress(SIZE, key) is None
         assert view.listbox.focus_position == position
         for match in view.results:
@@ -149,6 +149,7 @@ def test_list_search_case(list_view, mode, lowercase, mixed_case):
         'é.a', 'É.a', 'É.A', 'Éxa',
     ))
     for query, results in (('é.a', lowercase), ('É.a', mixed_case)):
+        view.listbox.set_focus(0)
         for key in ('ctrl s', *query, 'enter'):
             assert view.keypress(SIZE, key) is None
         assert view.results == results
@@ -187,6 +188,7 @@ def test_search_header_shows_count_and_position(list_view):
     view.app.suspend_fallback_key = None
     first, second = [mywid.SearchableText(text) for text in ('readme', 'reader')]
     view.listbox.body.extend((first, second))
+    view.listbox.set_focus(0)
 
     for key in ('ctrl s', *'read'):
         view.keypress(SIZE, key)
@@ -212,6 +214,7 @@ def test_next_match_uses_current_rows_after_reordering(list_view):
     view.app.suspend_fallback_key = None
     first, second, third = [mywid.SearchableText(f'match {i}') for i in range(3)]
     view.listbox.body.extend((first, second, third))
+    view.listbox.set_focus(0)
     for key in ('ctrl s', *'match', 'enter', 'f3'):
         view.keypress(SIZE, key)
     assert view.listbox.focus is first
@@ -439,6 +442,101 @@ def test_pr_search_reveals_matches_inside_wrapped_content(searchable_pr, width, 
                        for attr, _, text in content if b'Needle' in text]
         assert any('current-search-result' in layers for layers in highlighted), expected
     view.app.openURL.assert_not_called()
+
+
+def test_pr_search_excludes_clipped_branch_suffix(searchable_pr):
+    view, pr = searchable_pr
+    prefix = 'branch-' + 'x' * 55
+    pr.branch = prefix + 'needle'
+    view.refresh()
+    size = (49, 12)
+
+    for key in ('ctrl s', *'needle', 'enter', 'f3'):
+        assert view.keypress(size, key) is None
+    assert view.results == []
+    view.app.status.update.assert_called_with(title='Search: needle · No matches')
+
+    pr.branch = 'needle-' + prefix
+    view.refresh()
+    assert len(view.results) == 1
+    assert view.keypress(size, 'f3') is None
+    assert view.search_result_index == 0
+    assert any('needle-branch' in line for line in view.render(size, focus=True).decoded_text)
+
+
+def test_pr_search_anchors_partial_match_to_visible_text(searchable_pr):
+    view, pr = searchable_pr
+    pr.branch = 'needle' + 'x' * 43
+    view.branch_label.align = 'right'
+    view.refresh()
+    size = (60, 12)
+    for key in ('ctrl s', *'needle', 'enter', 'f3'):
+        assert view.keypress(size, key) is None
+    assert len(view.results) == 1
+    _, widget, start, anchor = view.results[0]
+    assert widget is view.branch_label and start == 0 and anchor == 2
+    canvas = view.render(size, focus=True)
+    assert any('current-search-result' in (attr.layers if isinstance(attr, urwid.LayeredAttr) else (attr,))
+               and text == b'edle' for line in canvas.content() for attr, _, text in line)
+
+
+def test_pr_search_rechecks_ellipsized_filename_on_resize(searchable_pr):
+    view, pr = searchable_pr
+    path = 'filename-' + 'x' * 35 + '-needle.py'
+    pr.commits[0].files = [SimpleNamespace(
+        status='modified', inserted=1, deleted=0, display_path=path,
+        draft_comments=[], current_comments=[],
+    )]
+    # Rebuild the commit row with the file, then expand it with the retained query.
+    view.listbox.body.remove(view.commit_rows.pop(1))
+    view.refresh()
+    commit = view.commit_rows[1]
+    view.listbox.set_focus(view.listbox.body.index(commit))
+    narrow, wide = (41, 14), (90, 14)
+
+    for key in ('ctrl s', *'needle', 'enter', 'enter'):
+        assert view.keypress(narrow, key) is None
+    assert commit.expanded
+    assert any('filename-' in line and '…' in line for line in view.render(narrow, focus=True).decoded_text)
+    assert view.results == []
+
+    view.render(wide, focus=True)
+    view.app.status.update.assert_called_with(title='Search: needle · 1 match')
+    assert view.keypress(wide, 'f3') is None
+    canvas = view.render(wide, focus=True)
+    assert any(path in line for line in canvas.decoded_text)
+    assert any('current-search-result' in (attr.layers if isinstance(attr, urwid.LayeredAttr) else (attr,))
+               and text == b'needle' for line in canvas.content() for attr, _, text in line)
+
+    view.render(narrow, focus=True)
+    assert not view.results
+    view.app.status.update.assert_called_with(title='Search: needle · No matches')
+
+
+@pytest.mark.parametrize('key,expected', [('f3', 'Next token'), ('shift f3', 'Previous token')])
+def test_first_pr_match_starts_inside_a_scrolled_description(searchable_pr, key, expected):
+    view, pr = searchable_pr
+    pr.body = '\n\n'.join([
+        'First token', *('Before' for _ in range(10)), 'Previous token',
+        'Scroll anchor', *('Between' for _ in range(10)), 'Next token',
+        *('After' for _ in range(10)), 'Last token',
+    ])
+    view.refresh()
+    size = (168, 8)
+    list_size = view._w.listbox_size(size, True)
+    view.listbox.set_focus(0)
+    view.listbox.calculate_visible(list_size, focus=True)
+    grid = view.grid.render(list_size[:1], focus=True)
+    anchor = next(i for i, line in enumerate(grid.decoded_text) if 'Scroll anchor' in line)
+    view.listbox.shift_focus(list_size, -anchor)
+    visible = view.render(size, focus=True).decoded_text
+    assert any('Scroll anchor' in line for line in visible)
+    assert not any('token' in line for line in visible)
+
+    for keypress in ('ctrl s', *'token', 'enter', key):
+        assert view.keypress(size, keypress) is None
+    assert any(expected in line for line in view.render(size, focus=True).decoded_text)
+    assert view.search_result_index == (2 if key == 'f3' else 1)
 
 
 def test_vi_pr_navigation_remains_available_after_a_search(searchable_pr):
