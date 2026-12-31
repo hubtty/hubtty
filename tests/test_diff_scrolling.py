@@ -124,6 +124,19 @@ def test_search_navigation_wraps_in_diffs(diff_view, bindings, start, advance, b
         view.render(SIZE, focus=True)
 
 
+def test_next_match_uses_current_diff_rows_after_inserting_an_editor(diff_view):
+    view = diff_view
+    for key in ('ctrl s', *'new 24', 'enter', 'f3'):
+        view.keypress(SIZE, key)
+    second = view.listbox.body[view.results[1]]
+    focus_first_new_line(view)
+    view.keypress(SIZE, 'enter')
+    assert isinstance(view.listbox.focus, BaseDiffCommentEdit)
+    view.keypress(SIZE, 'f3')
+    assert view.listbox.focus is second
+    assert not any(isinstance(row, BaseDiffCommentEdit) for row in view.listbox.body)
+
+
 def focus_first_new_line(view):
     view.listbox.focus_position = next(
         i for i, widget in enumerate(view.listbox.body)

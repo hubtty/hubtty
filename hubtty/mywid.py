@@ -596,7 +596,7 @@ class Searchable:
         self.search = None
         self.search_query = None
         self.results = []
-        self.current_result = None
+        self.last_search_result = None
 
     def searchValidChar(self, ch):
         return is_wide_char(ch, 0) or (len(ch) == 1 and ord(ch) >= 32)
@@ -644,29 +644,36 @@ class Searchable:
         if self.search_query:
             self.interactiveSearch(None)
         self.search = ''
-        self.app.status.update(title=("Search: "))
+        self.app.status.update(title=self.searchTitle())
+
+    def searchTitle(self):
+        return self.title if self.search is None else 'Search: ' + self.search
 
     def interactiveSearch(self, search):
         self.search_query = search
+        self.last_search_result = None
         if search is not None:
-            self.app.status.update(title=("Search: " + search))
-        self.results = []
-        self.current_result = None
-        for i, line in enumerate(self.listbox.body):
-            if hasattr(line, 'search'):
-                if line.search(search, 'search-result'):
-                    self.results.append(i)
+            self.app.status.update(title=self.searchTitle())
+        self.refreshSearch()
+
+    def refreshSearch(self):
+        self.results = [i for i, line in enumerate(self.listbox.body)
+                        if hasattr(line, 'search') and line.search(self.search_query, 'search-result')]
 
     def moveSearchResult(self, direction):
+        if not self.search_query:
+            return
+        self.refreshSearch()
         if not self.results:
             return
-        if self.current_result is None:
-            index = 0 if direction > 0 else len(self.results) - 1
-        else:
-            index = (self.current_result + direction) % len(self.results)
-        self.listbox.set_focus(self.results[index])
-        self.listbox._invalidate()
-        self.current_result = index
+        index = 0 if direction > 0 else len(self.results) - 1
+        for i, pos in enumerate(self.results):
+            if self.listbox.body[pos] is self.last_search_result:
+                index = (i + direction) % len(self.results)
+                break
+        dest = self.results[index]
+        self.listbox.set_focus(dest)
+        self.last_search_result = self.listbox.body[dest]
 
 class HyperText(urwid.Text):
     def selectable(self):

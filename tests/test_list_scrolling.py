@@ -147,6 +147,33 @@ def test_f3_custom_command_only_runs_without_a_query(list_view):
     app.runCustomCommand.assert_not_called()
 
 
+def test_next_match_uses_current_rows_after_reordering(list_view):
+    view = list_view
+    view.title = 'Results'
+    view.app.config.keymap = keymap.KeyMap({})
+    view.app.suspend_fallback_key = None
+    first, second, third = [mywid.SearchableText(f'match {i}') for i in range(3)]
+    view.listbox.body.extend((first, second, third))
+    for key in ('ctrl s', *'match', 'enter', 'f3'):
+        view.keypress(SIZE, key)
+    assert view.listbox.focus is first
+
+    view.listbox.body[:] = [third, first, second]
+    view.keypress(SIZE, 'f3')
+    assert view.listbox.focus is second
+    assert view.listbox.focus_position == 2
+
+    view.listbox.body[:] = [mywid.SearchableText('other'), third]
+    third.set_text('updated match')
+    view.keypress(SIZE, 'f3')
+    assert view.listbox.focus is third
+    assert third.get_text()[1][-1] == ('search-result', 5)
+
+    view.listbox.body.remove(third)
+    view.keypress(SIZE, 'f3')
+    assert view.results == []
+
+
 def test_vi_pr_navigation_does_not_share_the_next_match_key():
     vi = keymap.KeyMap(keymap.VI_KEYMAP)
     assert vi.getCommands(['n']) == [keymap.NEXT_SEARCH_RESULT]

@@ -116,19 +116,9 @@ class PullRequestRow(urwid.Button, PullRequestListColumns):
         self.update(pr, categories)
 
     def search(self, search, attribute):
-        if self.title.search(search, attribute):
-            return True
-        if self.number.search(search, attribute):
-            return True
-        if self.repository.search(search, attribute):
-            return True
-        if self.branch.search(search, attribute):
-            return True
-        if self.author.search(search, attribute):
-            return True
-        if self.updated.search(search, attribute):
-            return True
-        return False
+        matches = [widget.search(search, attribute) for widget in (
+            self.title, self.number, self.repository, self.branch, self.author, self.updated)]
+        return any(matches)
 
     def _makeSizeGraph(self, added, removed):
         # Removed is a red graph on top, added is a green graph on bottom.
@@ -438,7 +428,7 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
             if '/' in self.short_title and ' ' not in self.short_title:
                 i = self.short_title.rfind('/')
                 self.short_title = self.short_title[i+1:]
-            self.app.status.update(title=self.title)
+            self.app.status.update(title=self.searchTitle())
             categories = ['Code-Review']
             self.categories = sorted(categories)
             self.chooseColumns()
@@ -478,6 +468,8 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
         for key in unseen_keys:
             row = self.pr_rows[key]
             del self.pr_rows[key]
+        if self.search_query:
+            self.refreshSearch()
 
     def chooseColumns(self):
         currently_enabled_columns = self.enabled_columns.copy()

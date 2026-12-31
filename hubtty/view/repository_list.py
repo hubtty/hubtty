@@ -348,7 +348,7 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
         else:
             self.title = 'All repositories'
             self.short_title = self.title[:]
-        self.app.status.update(title=self.title)
+        self.app.status.update(title=self.searchTitle())
         with self.app.db.getSession() as session:
             i = 0
             for repository in session.getRepositories(topicless=True,
@@ -374,6 +374,8 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
         while i < len(self.listbox.body):
             current_row = self.listbox.body[i]
             self._deleteRow(current_row)
+        if self.search_query:
+            self.refreshSearch()
 
     def onSelect(self, button, data):
         repository_key, repository_name = data
