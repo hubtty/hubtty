@@ -19,9 +19,9 @@ servers:
 # The URL of the Github server.  HTTPS should be preferred.
 # Defaults to https://github.com/.
 #    url: https://example.org/
-# The URL of the Github API server.  HTTPS should be preferred.
-# Defaults to https://api.github.com/.
-#    api-url: https://api.example.org/
+# API base URL. Defaults to https://api.github.com/ independently of url.
+# Hubtty sends the server's token here. Use a trusted HTTPS endpoint.
+#    api-url: https://api.github.com/
 # A location where Hubtty should store its git repositories.  These
 # can be the same git repositories where you do your own work --
 # Hubtty will not modify them unless you tell it to, and even then the

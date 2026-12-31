@@ -178,7 +178,7 @@ class Config:
             sys.exit(1)
         server = self.getServer(server)
         self.server = server
-        api_url = server.get('api_url', 'https://api.github.com/')
+        api_url = server.get('api-url', 'https://api.github.com/')
         if not api_url.endswith('/'):
             api_url += '/'
         self.api_url = api_url
