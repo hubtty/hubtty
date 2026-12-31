@@ -1,49 +1,31 @@
 Configuration
 -------------
 
-Hubtty uses a YAML based configuration file that it looks for at
-``$XDG_CONFIG_HOME/hubtty/hubtty.yaml``.  Several sample configuration files
-are included.  You can find them in the examples/ directory of the
-`source distribution
-<https://github.com/hubtty/hubtty/tree/master/examples>`_ or
-the share/hubtty/examples directory after installation.
+Hubtty reads ``~/.config/hubtty/hubtty.yaml`` by default, or
+``$XDG_CONFIG_HOME/hubtty/hubtty.yaml`` if ``XDG_CONFIG_HOME`` is set.
+Use ``hubtty -c PATH`` to try another file before the default location.
+Tokens are configured separately; see :doc:`authentication`.
 
-The sample config files are as follows:
+The `example configurations
+<https://github.com/hubtty/hubtty/tree/main/examples>`_ are also installed
+under ``share/hubtty/examples`` in the installation prefix:
 
-**minimal-hubtty.yaml**
-  Only contains the parameters required for Hubtty to actually run.
-
-**reference-hubtty.yaml**
-  An exhaustive list of all supported options with examples.
-
-**openshift-hubtty.yaml**
-  A configuration designed for OpenShift reviews.
-
-Hubtty uses local git repositories to perform much of its work.  These
-can be the same git repositories that you use when developing a
-project.  Hubtty will not alter the working directory or index unless
-you request it to (and even then, the usual git safeguards against
-accidentally losing work remain in place).  You will need to supply
-the name of a directory where Hubtty will find or clone git
-repositories for your projects as the ``git-root`` parameter.
-
-The config file is designed to support multiple Github instances.  The
-first one is used by default, but others can be specified by supplying
-the name on the command line.
+* ``minimal-hubtty.yaml`` contains only the required settings.
+* ``reference-hubtty.yaml`` illustrates options and includes sample
+  dashboards and commentlinks. Hubtty copies this file to the default
+  configuration location if it can't find a config file.
+* ``openshift-hubtty.yaml`` is an example for OpenShift reviews.
 
 Configuration Reference
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-The following describes the values that may be set in the
-configuration file.
+.. _server-settings:
 
 Servers
 +++++++
 
-This section lists the servers that Hubtty can talk to.  Multiple
-servers may be listed; by default, Hubtty will use the first one
-listed.  To select another, simply specify its name on the command
-line.
+Hubtty uses the first ``servers`` entry by default. To select a different
+entry, run ``hubtty NAME``, where ``NAME`` is the entry's ``name``.
 
 **servers**
   A list of server definitions.  The format of each entry is described
@@ -54,8 +36,8 @@ line.
     line.
 
   **url**
-    The URL of the Github server.  HTTPS should be preferred.
-    Defaults to https://github.com/.
+    The web URL used for links and OAuth sign-in. Defaults to
+    ``https://github.com/``.
 
   **api-url**
     The base URL for GitHub API requests. Defaults to
@@ -65,22 +47,23 @@ line.
     token to this endpoint, so use a trusted HTTPS URL.
 
   **git-url**
-    The URL to clone git repos. By default, <url> is used. For a list
-    of valid URLs, see:
-    https://www.kernel.org/pub/software/scm/git/docs/git-clone.html#URLS
-    Set git-url to ssh://git@github.com in order to clone private repos.
+    The base URL for cloning and fetching repositories. It defaults to
+    ``https://github.com/`` independently of ``url``. Use
+    ``ssh://git@github.com`` to fetch over SSH if your GitHub SSH credentials
+    are configured. Git credentials are separate from Hubtty's API token.
 
   **git-root (required)**
-    A location where Hubtty should store its git repositories.  These
-    can be the same git repositories where you do your own work --
-    Hubtty will not modify them unless you tell it to, and even then
-    the normal git protections against losing work remain in place.
+    The directory where Hubtty looks for or clones repositories at
+    ``<git-root>/<OWNER>/<REPO>``. You can use existing clones at those paths.
+    Hubtty fetches into local ``pull/N/head`` refs and may detach ``HEAD``
+    if the checked-out branch conflicts with a fetch. Use a dedicated
+    directory to keep review refs separate from your development clones.
 
   **dburi**
-    The location of Hubtty's sqlite database.  If you have more than
-    one server, you should specify a dburi for any additional servers.
-    By default a SQLite database called ``$XDG_DATA_HOME/hubtty/hubtty.db``
-    is used.
+    The database URL. By default, Hubtty uses a SQLite database at
+    ``$XDG_DATA_HOME/hubtty/hubtty.db`` (usually
+    ``~/.local/share/hubtty/hubtty.db``). Give each additional server a
+    separate database URL, such as ``sqlite:////home/user/work.db``.
 
   **log-file**
     By default Hubtty logs errors to a file and truncates that file
@@ -89,9 +72,9 @@ line.
     with this option. Defaults to ``$XDG_DATA_HOME/hubtty/hubtty.log``.
 
   **socket**
-    Hubtty listens on a unix domain socket for remote commands at
-    ``$XDG_RUNTIME_DIR/hubtty.sock``.  This option may be used to change the
-    path.
+    The Unix domain socket for remote commands. Defaults to
+    ``$XDG_RUNTIME_DIR/hubtty.sock`` when that environment variable is set.
+    Set distinct socket paths if you run multiple server entries at once.
 
   **lock-file**
     Hubtty uses a lock file per server to prevent multiple processes
@@ -99,17 +82,19 @@ line.
     ``$XDG_RUNTIME_DIR/hubtty.servername.lock``.
 
   **additional-repositories**
-    By default hubtty lists all repositories to which the user has explicit
-    permission.  You can add extra repositories to this list using the
-    additional-repositories.
+    A list of ``OWNER/REPO`` names to discover in addition to those returned
+    by GitHub's authenticated repository listing. This does not grant access
+    to a private repository or subscribe you to a repository automatically.
 
 Example:
 
 .. code-block:: yaml
 
    servers:
-     - name: CHANGEME
-       git-root: ~/git/
+     - name: github.com
+       git-root: ~/hubtty/
+       additional-repositories:
+         - hubtty/hubtty
 
 Palettes
 ++++++++
@@ -128,13 +113,14 @@ monochrome terminals, the foreground, and background colors to use in
 high-color terminals.
 
 For a reference of possible color names, see the `Urwid Manual
-<http://urwid.org/manual/displayattributes.html#foreground-and-background-settings>`_
+<https://urwid.org/manual/displayattributes.html#foreground-and-background-settings>`_.
 
 To list the default palette entries, including generated styles, run
 ``hubtty --print-palette``.
 
-The following example alters two colors in the default palette, one
-color in the light palette, and one color in a custom palette.
+**palettes**
+  A list of named palettes. This example changes colors in the built-in
+  ``default`` and ``light`` palettes and defines a custom palette.
 
 .. code-block:: yaml
 
@@ -165,8 +151,8 @@ The syntax highlighting palette entries are: ``syn-keyword``,
 ``syn-number``, ``syn-builtin``, and ``syn-decorator``.  See
 ``reference-hubtty.yaml`` for the default color values.
 
-Palettes may be selected at runtime with the `-p PALETTE` command
-line option, or you may set the default palette in the config file.
+Use ``-p PALETTE`` when no ``palette`` is set in the configuration file.
+A configured ``palette`` takes precedence over the command-line option.
 
 **palette**
   This option specifies the default palette.
@@ -179,27 +165,24 @@ internally, the `default` keymap and the `vi` keymap.  Individual keys
 may be overridden and custom keymaps defined and selected in the
 config file or the command line.
 
-Each keymap contains a mapping of command -> key(s).  If a command is
-not specified, Hubtty will use the keybinding specified in the default
-map.  More than one key can be bound to a command.
+**keymaps**
+  A list of named keymaps that map commands to one or more keys. If you
+  omit a command, Hubtty uses the built-in default binding.
 
-Run `hubtty --print-keymap` for a list of commands that can be bound.
+Run ``hubtty --print-keymap`` for a list of commands that can be bound.
 
-The following example modifies the `default` keymap:
+For example, if your terminal intercepts ``Ctrl+O``, move pull request search
+and interactive search to different keys:
 
 .. code-block:: yaml
 
    keymaps:
-     - name: default
-       diff: 'd'
-     - name: custom
-       review: ['r', 'R']
-     - name: osx #OS X blocks ctrl+o
+     - name: terminal
        pr-search: 'ctrl s'
+       interactive-search: 'ctrl i'
+   keymap: terminal
 
-
-To specify a sequence of keys, they must be a list of keystrokes
-within a list of key series.  For example:
+For a sequence of keystrokes, put the sequence inside a list of bindings:
 
 .. code-block:: yaml
 
@@ -207,8 +190,8 @@ within a list of key series.  For example:
      - name: vi
        quit: [[':', 'q']]
 
-The default keymap may be selected with the `-k KEYMAP` command line
-option, or in the config file.
+Use ``-k KEYMAP`` when no ``keymap`` is set in the configuration file.
+A configured ``keymap`` takes precedence over the command-line option.
 
 **keymap**
   Set the default keymap.
@@ -239,6 +222,11 @@ processed for commentlinks.
     the regular expression match in named groups by enclosing the
     group name in '{}' braces.
 
+  **test-result**
+    An optional format string used as a job name. Matches in messages on the
+    latest commit can contribute their replacements to the pull request's
+    results panel.
+
   The following replacement actions are supported:
 
     **text**
@@ -259,8 +247,8 @@ processed for commentlinks.
         The replacement text.
 
       **url**
-        The color in which to display the text.  This references a
-        palette entry.
+        The link target. Named groups and available context values can be
+        inserted with ``{braces}``.
 
     **search**
       A hyperlink that will perform a Hubtty search when activated.
@@ -271,7 +259,7 @@ processed for commentlinks.
       **query**
         The search query to use.
 
-This example matches Github usernames, and replaces them with a link
+This example matches GitHub usernames and replaces them with a link
 to an internal Hubtty search for pull requests authored by that user.
 
 .. code-block:: yaml
@@ -311,19 +299,19 @@ Pull Request List Options
 
 **pr-list-query**
   This is the query used for the list of pull requests when a repository is
-  selected.  The default is `state:open`.
+  selected. The default is ``state:open``.
 
 **pr-list-options**
   This section defines default sorting options for the pull request list.
 
   **sort-by**
-    This key specifies the sort order, which can be `number` (the
-    pull request number), `updated` (when the pull request was last updated), or
-    `last-seen` (when the pull request was last opened in Hubtty).
+    Sort by ``number`` (the default), ``updated``, ``last-seen``, or
+    ``repository``. Use a list such as ``[repository, number]`` to sort by
+    more than one field.
 
   **reverse**
-    This is a boolean value which indicates whether the list should be
-    in ascending (`true`) or descending (`false`) order.
+    Set to ``true`` for descending order. The default is ``false``
+    (ascending order).
 
 Example:
 
@@ -344,7 +332,8 @@ Pull Request View Options
 The only supported criterion is `author`.
 
   **author**
-    A regular expression to match against the comment author's name.
+    A regular expression matched from the start of the comment author's
+    GitHub username.
 
 For example, to hide comments from a CI system:
 
@@ -353,16 +342,24 @@ For example, to hide comments from a CI system:
    hide-comments:
      - author: "^(.*CI|Jenkins)$"
 
+**close-pr-on-review**
+  Set to ``true`` to close the pull request view after saving a review.
+  The default is ``false``.
+
+.. _diff-settings:
+
+Diff Options
+++++++++++++
+
 **diff-default**
-  Controls which diff is opened when pressing `d` in the pull request
-  view.  The values ``first-commit`` (the default) and ``full`` are
-  supported.  ``first-commit`` opens the diff for the first (or
-  selected) commit.  ``full`` opens a combined diff of all commits in
-  the pull request.
+  Controls which diff opens when you press ``d`` in the pull request view.
+  ``first-commit`` (the default) opens the first commit's diff. ``full``
+  opens a combined diff of all commits in the pull request. A commit's own
+  **Diff** button still opens that commit's diff.
 
 **diff-view**
-  Specifies how patch diffs should be displayed.  The values `unified`
-  or `side-by-side` (the default) are supported.
+  Specifies the default diff layout: ``unified`` or ``side-by-side``
+  (the default).
 
 **syntax-highlighting**
   Syntax highlighting is enabled by default in diff views and in Markdown
@@ -387,10 +384,6 @@ For example, to hide comments from a CI system:
   printable and occupy exactly one terminal column. The default is
   ``tab-marker: '»'``. Set ``tab-marker: ''`` to expand tabs to spaces only.
 
-**close-pr-on-review**
-  When a review is saved, close the pull request view and pop up to the
-  previous screen, which will be the pull request list for the repo.
-
 **hide-generated-files**
   A boolean (default ``true``) controlling whether diff content for
   generated files is collapsed in the diff view.  When enabled,
@@ -408,7 +401,7 @@ For example, to hide comments from a CI system:
   - Built-in heuristic patterns for commonly generated files (lock
     files, protobuf output, minified assets, etc.), derived from
     `GitHub Linguist
-    <https://github.com/github-linguist/linguist/blob/master/lib/linguist/generated.rb>`_.
+    <https://github.com/github-linguist/linguist/blob/main/lib/linguist/generated.rb>`_.
   - User-supplied patterns via the ``generated-files`` option below.
 
 **generated-files**
@@ -424,13 +417,14 @@ For example, to hide comments from a CI system:
      - "*.snap"
      - "generated/**"
 
+.. _dashboards:
+
 Dashboards
 ++++++++++
 
-This section defines customized dashboards.  You may supply any
-Hubtty search string and bind them to any key.  They will appear in
-the global help text, and pressing the key anywhere in Hubtty will
-run the query and display the results.
+Dashboards bind Hubtty search queries to keys and appear in global help.
+Choose keys that don't conflict with commands on the screens where you want
+to open the dashboard.
 
 **dashboards**
   A list of dashboards, the format of which is described below.
@@ -446,6 +440,10 @@ run the query and display the results.
   **key**
     The key to which the dashboard should be bound.
 
+  **sort-by**, **reverse**
+    Optional sort settings for this dashboard. They accept the same values
+    as ``pr-list-options`` and override those defaults when specified.
+
 Example:
 
 .. code-block:: yaml
@@ -453,23 +451,21 @@ Example:
    dashboards:
      - name: "My pull requests"
        query: "author:self state:open"
-       key: "f2"
+       key: "f6"
 
 Reviewkeys
 ++++++++++
 
-Reviewkeys are hotkeys that perform immediate reviews within the
-pull request screen.  Any pending comments or review messages will be
-attached to the review; otherwise an empty review message will be
-left.
-Reviewkeys appear in the help text for the pull request screen.
+Reviewkeys save a review without opening the review form. They use any
+pending inline comments and the configured message (an empty message if
+omitted). Reviewkeys appear in help on the pull request and diff screens.
 
 **reviewkeys**
   A list of reviewkey definitions, the format of which is described
   below.
 
   **key**
-    This key to which this review action should be bound.
+    The key to which this review action should be bound.
 
   **approval**
     The status for the approval. Must be one of REQUEST_CHANGES, COMMENT, or
@@ -485,7 +481,9 @@ Reviewkeys appear in the help text for the pull request screen.
     Optional, keep the review as a draft and don't submit it right away.
 
   **merge**
-    Optional, merge the pull request directly.
+    Optional, also request a merge or merge queue entry where available.
+    Do not combine this with ``draft: true``: the merge request is separate
+    from whether the review is queued for upload.
 
 
 The following example includes a reviewkey that leaves a "/retest" message on
@@ -548,12 +546,14 @@ help text for the screen(s) where they are available.
     * ``diff``
 
   **show-output**
-    If ``true``, the command runs synchronously and its stdout/stderr
-    is displayed in a dialog when it finishes.  The default is
-    ``false`` (fire-and-forget background execution).
+    If ``true``, Hubtty shows a running dialog and displays combined stdout
+    and stderr when the command finishes. The command runs in a worker thread.
+    By default (``false``), the command runs in the background and its output
+    is discarded. Neither mode accepts interactive input.
 
   **timeout**
-    Timeout in seconds.  The default is ``30``.
+    Timeout in seconds for commands with ``show-output: true``. The default
+    is ``30``. Background commands do not use this timeout.
 
 The available context variables per screen are:
 
@@ -572,9 +572,10 @@ diff                 ``{repository}``, ``{repo_path}``, ``{sha}``
 ``{repo_path}`` is constructed as ``<git-root>/<repository>`` (the
 local clone path, not the GitHub URL).
 
-Commands run in the directory from which Hubtty was launched.  Use
+Commands run in the directory from which Hubtty was launched. Use
 ``cd {repo_path} &&`` or ``git -C {repo_path}`` to operate inside a
-repository checkout.
+repository checkout. Leave placeholders unquoted in the shell template;
+Hubtty quotes each substituted value.
 
 .. warning::
 
@@ -626,10 +627,10 @@ General Options
   `false`.
 
 **ignore-pending-checks**
-  Hubtty re-polls CI checks while any check is still "pending".  Some
-  status contexts (like ``tide``) remain pending indefinitely because
-  they reflect merge-gate conditions rather than CI jobs.  List their
-  names here to exclude them from pending-check polling decisions.
+  Hubtty retries CI checks that are still pending. Some status contexts,
+  such as ``tide``, can stay pending because they reflect merge conditions
+  rather than a running job. List their names here to exclude them from
+  pending-check retry decisions. They still appear in the check results.
 
   Example:
 
@@ -639,13 +640,10 @@ General Options
        - tide
 
 **expire-age**
-  By default, closed pull requests that are older than two months are
-  removed from the local database (and their refs are removed from the
-  local git repos so that git may garbage collect them).  If you would
-  like to change the expiration delay or disable it, uncomment the
-  following line.  The time interval is specified in the same way as
-  the "age:" term in Github's search syntax.  To disable it
-  altogether, set the value to the empty string.
+  Prune closed pull requests whose last update is older than this interval.
+  Hubtty removes their cached records and local pull request head refs. The
+  default is ``'2 months'``, using the same units as Hubtty's ``age:`` search
+  filter. Set ``expire-age: ''`` to disable pruning.
 
 **size-column**
   By default, the size column is a pair of stacked logarithmic graphs.
@@ -660,20 +658,20 @@ General Options
       The default stacked bar graphs.
 
     **split-graph**
-      Rather than vertically stacked, the bar graphs are side-by-side
+      Show the bar graphs side by side.
 
     **number**
-      A single number which represents the number of lines changed
-      (added and removed).
+      A single number for the total lines added and removed.
+
+    **disabled**
+      Hide the size column.
 
   **thresholds**
     A list of integers to determine the magnitude of the graph
-    increments, or the color coding of the number.  If the type is
-    ``graph`` or ``split-graph``, the list should be four elements
-    long.  The default is 1, 10, 100, 1000 for a logarithmic
-    representation.  If the type is ``number``, the list should be
-    eight elements long; the default in that case is 1, 10, 100, 200,
-    400, 600, 800, 1000.
+    increments, or the color coding of the number. For ``graph``, the
+    default is four elements: ``[1, 10, 100, 1000]``. ``split-graph`` and
+    ``number`` use eight thresholds, defaulting to
+    ``[1, 10, 100, 200, 400, 600, 800, 1000]``.
 
 Example:
 

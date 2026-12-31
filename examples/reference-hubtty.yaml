@@ -1,5 +1,4 @@
-# This is an example ~/.config/hubtty/hubtty.yaml with an exhaustive listing of
-# options with commentary.
+# Reference configuration for ~/.config/hubtty/hubtty.yaml.
 
 # This section lists the servers that Hubtty can talk to.  Multiple
 # servers may be listed; by default, Hubtty will use the first one
@@ -16,20 +15,16 @@ servers:
 # Each server section can have the following fields:
 # A name that describes the server, to reference on the command line. [required]
 #  - name: sample
-# The URL of the Github server.  HTTPS should be preferred.
-# Defaults to https://github.com/.
-#    url: https://example.org/
+# Web URL for links and sign-in. Defaults to https://github.com/.
+#    url: https://github.com/
 # API base URL. Defaults to https://api.github.com/ independently of url.
 # Hubtty sends the server's token here. Use a trusted HTTPS endpoint.
 #    api-url: https://api.github.com/
-# A location where Hubtty should store its git repositories.  These
-# can be the same git repositories where you do your own work --
-# Hubtty will not modify them unless you tell it to, and even then the
-# normal git protections against losing work remain in place. [required]
+# Directory where Hubtty finds or clones repositories. Use a dedicated
+# directory to keep review refs separate from development clones. [required]
 #    git-root: ~/git/
-# The URL to clone git repos. By default, <url> is used. For a list
-# of valid URLs, see:
-# https://www.kernel.org/pub/software/scm/git/docs/git-clone.html#URLS
+# Base URL for Git clones and fetches. Defaults to https://github.com/
+# independently of url. Use SSH if your GitHub SSH credentials are configured.
 #    git-url: ssh://git@github.com
 # The location of Hubtty's sqlite database.  If you have more than one
 # server, you should specify a dburi for any additional servers.
@@ -45,9 +40,8 @@ servers:
 # Hubtty uses a lock file per server to prevent multiple processes
 # from running at the same time. Example:
 #    lock-file: /run/lockme.lock
-# By default hubtty lists all repositories to which the user has explicit
-# permission.  You can add extra repositories to this list using the
-# additional-repositories. Example:
+# Add repositories that aren't returned by GitHub's authenticated repository
+# listing. This does not grant access or subscribe you to the repository.
 #    additional-repositories:
 #      - hubtty/hubtty
 
@@ -120,8 +114,9 @@ servers:
 #     diff: 'd'
 #   - name: custom
 #     review: ['r', 'R']
-#   - name: osx # MacOS blocks ctrl+o
+#   - name: terminal # Use if the terminal intercepts Ctrl+O.
 #     pr-search: 'ctrl s'
+#     interactive-search: 'ctrl i'
 # To specify a sequence of keys, they must be a list of keystrokes
 # within a list of key series.  For example:
 #   - name: vi
@@ -177,8 +172,8 @@ commentlinks:
 
 # This section defines default sorting options for the pull request
 # list. The "sort-by" key specifies the sort order, which can be
-# 'number', 'updated', or 'last-seen'.  The 'reverse' key specifies
-# ascending (true) or descending (false) order.
+# 'number', 'updated', 'last-seen', or 'repository'. Use a list for multiple
+# fields. Set 'reverse' to true for descending order (default: false).
 # pr-list-options:
 #   sort-by: 'number'
 #   reverse: false
@@ -192,8 +187,8 @@ commentlinks:
 # close-pr-on-review: true
 
 # Controls which diff is opened when pressing 'd' in the pull request
-# view.  'first-commit' (the default) opens the diff for the first (or
-# selected) commit.  'full' opens a combined diff of all commits.
+# view. 'first-commit' (the default) opens the diff for the first commit.
+# 'full' opens a combined diff of all commits.
 # diff-default: first-commit
 
 # Uncomment the following line to use a unified diff view instead
@@ -248,13 +243,9 @@ commentlinks:
 # with your terminal's mouse handling, uncomment the following line:
 # handle-mouse: false
 
-# Closed pull requests that are older than two months are removed from
-# the local database (and their refs are removed from the local git repos
-# so that git may garbage collect them).  If you would like to change
-# the expiration delay or disable it, uncomment the following line.
-# The time interval is specified in the same way as the "age:" term in
-# Github's search syntax.  To disable it altogether, set the value to
-# the empty string.
+# Prune closed pull requests whose last update is older than this interval.
+# Hubtty removes their cached records and local pull request head refs.
+# Use the same units as Hubtty's age: filter, or an empty string to disable.
 # expire-age: '2 months'
 
 # Uncomment the following lines to Hide comments by default that match
@@ -284,7 +275,7 @@ dashboards:
   - name: "My pull requests"
     query: "author:self state:open"
     key: "f2"
-  - name: "Incoming reviews"
+  - name: "Pull requests I've reviewed"
     query: "is:open is:reviewer"
     key: "f3"
   - name: "Starred pull requests"
@@ -362,10 +353,11 @@ dashboards:
 # inside a repository checkout.
 #
 # By default commands run in the background (fire-and-forget).
-# Set 'show-output: true' to run synchronously and display the
-# command's stdout/stderr in a dialog when it finishes.
+# Set 'show-output: true' to show a running dialog and display the command's
+# combined stdout and stderr when it finishes. Neither mode accepts input.
 #
-# The default timeout is 30 seconds; override with 'timeout: <seconds>'.
+# The default timeout for show-output commands is 30 seconds. Override it
+# with 'timeout: <seconds>'. It does not apply to background commands.
 #
 # custom-commands:
 #   - key: 'meta 1'
@@ -390,9 +382,9 @@ dashboards:
 
 # 'size-column' is a set of customize parameters for the 'Size' column
 # on your dashboard.
-# 'type' must be 'graph', 'split-graph' or 'number'. Default is 'graph'.
-# 'thresholds' is for bar graphs width (when graph) or color styles
-# (when number).
+# 'type' can be 'graph' (default), 'split-graph', 'number', or 'disabled'.
+# The default is four thresholds for 'graph' and eight for 'split-graph' and
+# 'number'.
 # size-column:
 #   type: 'graph'
 #   thresholds: [1, 10, 100, 1000]
