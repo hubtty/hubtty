@@ -1,7 +1,9 @@
 # Copyright The Hubtty Authors.
 
 from contextlib import nullcontext
+from datetime import datetime
 from functools import partial
+import re
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -256,7 +258,7 @@ def test_pr_detail_refresh_restores_focus_after_last_check_is_removed(monkeypatc
 
     monkeypatch.setattr('hubtty.view.pull_request.CommitRow', StubCommitRow)
     view = PullRequestView(app, 1)
-    assert view.results.selectable()
+    assert view.check_results.selectable()
     assert view.grid.contents[fallback][0].selectable()
     view.grid.focus_position = 3
     view.render(SIZE, focus=True)
@@ -264,8 +266,123 @@ def test_pr_detail_refresh_restores_focus_after_last_check_is_removed(monkeypatc
     commit.checks.clear()
     view.refresh()
 
-    assert not view.results.selectable()
+    assert not view.check_results.selectable()
     assert view.grid.focus_position == fallback
+
+
+@pytest.fixture
+def searchable_pr(monkeypatch):
+    app = mock_app()
+    app.header = urwid.Text('Header')
+    app.input_buffer = []
+    app.suspend_fallback_key = None
+    app.config.keymap = keymap.KeyMap({})
+    app.config.hide_generated_files = False
+    app.config.hide_comments = [re.compile('bot')]
+    app.config.reviewkeys = {}
+    app.time.side_effect = lambda timestamp: timestamp
+    commit = SimpleNamespace(key=1, sha='abcdef1', message='Needle commit', checks=[], files=[])
+    pr = Mock(number=1, title='Title', body='', branch='Needle-branch', state='open',
+              author_name='Author', commits=[commit], labels=[], approvals=[], messages=[])
+    pr.author.email = None
+    pr.repository.name = 'owner/repo'
+    commit.pull_request = pr
+    session = Mock()
+    session.getPullRequest.return_value = pr
+    app.db.getSession.return_value = nullcontext(session)
+    monkeypatch.setattr(PullRequestView, 'checkGitRepo', lambda self: None)
+    monkeypatch.setattr('hubtty.view.pull_request.gitrepo.get_repo', Mock())
+    view = PullRequestView(app, 1)
+    app.frame = urwid.Frame(view)
+    return view, pr
+
+
+@pytest.mark.parametrize('width,bindings,start,advance,back', [
+    (70, {}, 'ctrl s', 'f3', 'shift f3'), (168, keymap.VI_KEYMAP, '/', 'n', 'N'),
+])
+def test_pr_search_reveals_matches_inside_wrapped_content(searchable_pr, width, bindings, start, advance, back):
+    view, pr = searchable_pr
+    view.app.config.keymap = keymap.KeyMap(bindings)
+    pr.body = '\n\n'.join([
+        *('Description filler ' * 8 for _ in range(10)),
+        'First [Nee](https://example.invalid/first)**dle** description',
+        *('More description filler ' * 8 for _ in range(10)),
+        'Second Needle description',
+    ])
+    view.refresh()
+    inline = SimpleNamespace(file=SimpleNamespace(path='code.py'),
+                             original_commit_id='abcdef1', original_line=30,
+                             message='Inline Needle comment')
+    view.listbox.body.append(pr_message(view.app, 'Review body', draft=False, comments=[inline]))
+    size = (width, 8)
+    for key in (start, *'Needle', 'enter'):
+        assert view.keypress(size, key) is None
+    for expected in ('Needle-branch', 'First Needle description', 'Second Needle description',
+                     'Needle commit', 'Inline Needle comment', 'Needle-branch'):
+        assert view.keypress(size, advance) is None
+        canvas = view.render(size, focus=True)
+        assert any(expected in line for line in canvas.decoded_text)
+        highlighted = [attr.layers if isinstance(attr, urwid.LayeredAttr) else (attr,)
+                       for line in canvas.content() for attr, _, text in line if b'Needle' in text]
+        assert any('search-result' in layers for layers in highlighted), expected
+    for expected in ('Inline Needle comment', 'Needle commit', 'Second Needle description',
+                     'First Needle description', 'Needle-branch'):
+        assert view.keypress(size, back) is None
+        assert any(expected in line for line in view.render(size, focus=True).decoded_text)
+    view.app.openURL.assert_not_called()
+
+
+def test_vi_pr_navigation_remains_available_after_a_search(searchable_pr):
+    view, _ = searchable_pr
+    app = view.app
+    app.config.keymap = keymap.KeyMap(keymap.VI_KEYMAP)
+    app.config.dashboards = {}
+    app.config.custom_commands = {}
+    app.getGlobalCommands.return_value = []
+    app.clearInputBuffer = partial(App.clearInputBuffer, app)
+    app.frame = urwid.Frame(body=view)
+    loop = urwid.MainLoop(app.frame, screen=ScriptedScreen(size=SIZE),
+                          unhandled_input=partial(App.unhandledInput, app))
+    adjacent = app.findPullRequestList.return_value
+    adjacent.getNextPullRequestKey.return_value = None
+    adjacent.getPrevPullRequestKey.return_value = None
+
+    loop.process_input(['/', *'Needle', 'enter', 'n'])
+    app.findPullRequestList.assert_not_called()
+    loop.process_input([']', 'p', '[', 'p'])
+    adjacent.getNextPullRequestKey.assert_called_once_with(1)
+    adjacent.getPrevPullRequestKey.assert_called_once_with(1)
+    assert app.input_buffer == []
+
+
+def test_pr_search_skips_hidden_comments_and_collapsed_details(searchable_pr):
+    view, pr = searchable_pr
+    pr.messages = [SimpleNamespace(
+        key=1, commit=pr.commits[0], author=SimpleNamespace(name='Bot', username='bot', email=None),
+        author_name='Bot', created=datetime(2025, 1, 1), draft=False, comments=[],
+        message='Visible token\n\n<details>\n<summary>More</summary>\n\nCollapsed token\n\n</details>',
+    )]
+    view.refresh()
+    size = (90, 10)
+    for key in ('ctrl s', *'token', 'enter', 'f3'):
+        view.keypress(size, key)
+    assert not view.results
+
+    view.keypress(size, 't')
+    assert len(view.results) == 1
+    view.keypress(size, 'f3')
+    assert any('Visible token' in line for line in view.render(size, focus=True).decoded_text)
+    message = view.message_rows[1].original_widget
+    section = message.pile.contents[1][0]
+    section.toggle(None)
+    view.keypress(size, 'f3')
+    assert len(view.results) == 2
+    assert any('Collapsed token' in line for line in view.render(size, focus=True).decoded_text)
+
+    section.toggle(None)
+    view.keypress(size, 'f3')
+    assert len(view.results) == 1
+    assert not any('Collapsed token' in line for line in view.render(size, focus=True).decoded_text)
 
 
 def test_pr_detail_wheel_reveals_markdown_without_activating_it(monkeypatch):

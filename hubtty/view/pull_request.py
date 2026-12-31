@@ -645,6 +645,13 @@ class ReviewButton(urwid.Button):
         if merge:
             self.pr_view.mergePullRequest()
 
+def _searchable_table_row(layout, cells):
+    return layout.row([
+        mywid.SearchableText(text, align=column.align, wrap=column.wrap)
+        for text, column in zip(cells, layout.columns, strict=True)
+    ], selectable=False)
+
+
 class CommitRow(urwid.WidgetWrap):
     commit_focus_map = {
                           'commit-name': 'focused-commit-name',
@@ -670,11 +677,11 @@ class CommitRow(urwid.WidgetWrap):
         file_rows = []
 
         def add_file_row(label, added, removed):
-            file_rows.append(layout.row([
+            file_rows.append(_searchable_table_row(layout, [
                 label,
                 [('lines-added', f'+{added}'), ','],
                 ('lines-removed', f'-{removed}'),
-            ], selectable=False))
+            ]))
 
         total_added = 0
         total_removed = 0
@@ -861,7 +868,7 @@ class PullRequestMessageBox(urwid.WidgetWrap):
         widgets = []
         for path, comments in inline_comments.items():
             widgets.append(
-                urwid.Text(('filename-inline-comment', path)))
+                mywid.SearchableText(('filename-inline-comment', path)))
             for sha, line, comment_text in comments:
                 location_str = ''
                 if sha:
@@ -963,6 +970,22 @@ class PrDescriptionBox(urwid.WidgetWrap):
 
 
 class PullRequestListBox(urwid.ListBox):
+    def revealSearchMatch(self, size, position, widget, offset):
+        if not all(size):
+            self.set_focus(position)
+            return
+        middle, _, _ = self.calculate_visible(size, focus=True)
+        widget.setSearchTarget(offset)
+        try:
+            canvas = self.body[position].render(size[:1], focus=True)
+            marker = canvas.coords.get(mywid.SEARCH_TARGET)
+        finally:
+            widget.setSearchTarget(None)
+        row = marker[1] if marker is not None else 0
+        if middle is not None and position == middle[2] and 0 <= middle[0] + row < size[1]:
+            return
+        self.change_focus(size, position, -row, snap_rows=0)
+
     def _navigation_target(self, size):
         if self.focus is None:
             return None
@@ -1071,7 +1094,7 @@ def _build_approval_grid(app, pr):
         TableColumn(min_width=4, max_width=40, wrap='ellipsis', priority=1),
         *(TableColumn(min_width=3, align='center', wrap='ellipsis') for _ in headers[1:]),
     ], dividechars=2)
-    rows = [layout.row([('table-header', header) for header in headers], selectable=False)]
+    rows = [_searchable_table_row(layout, [('table-header', header) for header in headers])]
     reviewers = {}
     pending_message = pr.hasPendingMessage()
     for approval in pr.approvals:
@@ -1094,7 +1117,7 @@ def _build_approval_grid(app, pr):
             mark = f'({mark})'
         cells[column] = (style, mark) if style else mark
 
-    rows.extend(layout.row([cells.get(header, '') for header in headers], selectable=False)
+    rows.extend(_searchable_table_row(layout, [cells.get(header, '') for header in headers])
                 for cells in reviewers.values())
     return urwid.Pile(rows)
 
@@ -1145,9 +1168,15 @@ class _PullRequestGridCell(urwid.WidgetWrap):
         return width, self.rows((width,), focus)
 
 
-class PullRequestView(urwid.WidgetWrap):
+class PullRequestView(urwid.WidgetWrap, mywid.Searchable):
     def getCommands(self):
         return [
+            (keymap.INTERACTIVE_SEARCH,
+             "Interactive search"),
+            (keymap.NEXT_SEARCH_RESULT,
+             "Jump to the next search match"),
+            (keymap.PREV_SEARCH_RESULT,
+             "Jump to the previous search match"),
             (keymap.DIFF,
              "Diff this pull request (configurable via diff-default)"),
             (keymap.INTERDIFF,
@@ -1219,6 +1248,8 @@ class PullRequestView(urwid.WidgetWrap):
         super().__init__(mywid.ListBoxPile([]))
         self.log = logging.getLogger('hubtty.view.pull_request')
         self.app = app
+        self.searchInit()
+        self._highlighted_widgets = set()
         self.pr_key = pr_key
         self.commit_rows = {}
         self.message_rows = {}
@@ -1228,11 +1259,11 @@ class PullRequestView(urwid.WidgetWrap):
         self.marked_seen = False
         self.author_label = mywid.TextButton('', on_press=self.searchAuthor)
         self.repository_label = mywid.TextButton('', on_press=self.searchRepository)
-        self.branch_label = urwid.Text('', wrap='clip')
+        self.branch_label = mywid.SearchableText('', wrap='clip')
         self.labels_label = mywid.HyperText('')
-        self.created_label = urwid.Text('', wrap='clip')
-        self.updated_label = urwid.Text('', wrap='clip')
-        self.status_label = urwid.Text('', wrap='clip')
+        self.created_label = mywid.SearchableText('', wrap='clip')
+        self.updated_label = mywid.SearchableText('', wrap='clip')
+        self.status_label = mywid.SearchableText('', wrap='clip')
         self.permalink_label = mywid.TextButton('', on_press=self.openPermalink)
         self.md = markdown.Renderer(self.app)
         pr_info = []
@@ -1252,7 +1283,7 @@ class PullRequestView(urwid.WidgetWrap):
                                                                focus_map=pr_info_map),
                                                  width='pack')),
                      ]:
-            row = urwid.Columns([(12, urwid.Text(('pr-header', l), wrap='clip')), v])
+            row = urwid.Columns([(12, mywid.SearchableText(('pr-header', l), wrap='clip')), v])
             pr_info.append(row)
         pr_info = urwid.Pile(pr_info)
         self.pr_description = PrDescriptionBox(app, self.md)
@@ -1261,8 +1292,8 @@ class PullRequestView(urwid.WidgetWrap):
         self.needed_by = urwid.Pile([])
         self.needed_by_rows = {}
         self.related_prs = urwid.Pile([self.depends_on, self.needed_by])
-        self.results = mywid.HyperText('') # because it scrolls better than a table
-        self.results_cell = _PullRequestGridCell(self.results)
+        self.check_results = mywid.HyperText('') # because it scrolls better than a table
+        self.results_cell = _PullRequestGridCell(self.check_results)
         self.grid = urwid.GridFlow([], cell_width=80, h_sep=2, v_sep=1, align='left')
         for cell in (pr_info, self.pr_description, urwid.Text('')):
             self.grid.contents.append((_PullRequestGridCell(cell), self.grid.options('pack')))
@@ -1343,7 +1374,7 @@ class PullRequestView(urwid.WidgetWrap):
                 held = ' (held)'
             self.title = '{}Pull request {}{}{}{}'.format(starred, pr.number, reviewed,
                                                 hidden, held)
-            self.app.status.update(title=self.title)
+            self.app.status.update(title=self.searchTitle())
             self.repository_key = pr.repository.key
             self.repository_name = pr.repository.name
             self.pr_rest_id = pr.pr_id
@@ -1454,6 +1485,8 @@ class PullRequestView(urwid.WidgetWrap):
                 del self.message_rows[key]
                 listbox_index -= 1
             self._updateTestResults(pr, result_systems)
+        if self.search_query:
+            self.refreshSearch()
 
     def _add_link(self, name, url):
         link = mywid.Link('{:<40}'.format(name[:38] + (name[38:] and '…')), 'link', 'focused-link')
@@ -1481,8 +1514,8 @@ class PullRequestView(urwid.WidgetWrap):
             line.append('\n')
             text.append(line)
 
-        self.results.set_text(text)
-        if self.grid.focus is self.results_cell and not self.results.selectable():
+        self.check_results.set_text(text)
+        if self.grid.focus is self.results_cell and not self.check_results.selectable():
             self.grid.focus_position = 1 if self.pr_description.selectable() else 0
 
     def _updateDependenciesWidget(self, prs, widget, widget_rows, header):
@@ -1569,11 +1602,58 @@ class PullRequestView(urwid.WidgetWrap):
     def toggleHeld(self):
         return self.app.toggleHeldPullRequest(self.pr_key)
 
+    @staticmethod
+    def _searchableText(widget):
+        match widget:
+            case mywid.SearchableText():
+                yield widget
+            case urwid.Pile() | urwid.Columns() | urwid.GridFlow():
+                for child, _ in widget.contents:
+                    yield from PullRequestView._searchableText(child)
+            case urwid.WidgetDecoration():
+                yield from PullRequestView._searchableText(widget.original_widget)
+            case urwid.WidgetWrap():
+                yield from PullRequestView._searchableText(widget._w)
+
+    def refreshSearch(self):
+        self.results = []
+        highlighted = set()
+        for position, row in enumerate(self.listbox.body):
+            for widget in self._searchableText(row):
+                if widget.search(self.search_query, 'search-result'):
+                    highlighted.add(widget)
+                    self.results.extend((position, widget, offset) for offset in widget.search_offsets)
+        for widget in self._highlighted_widgets - highlighted:
+            widget.search(None, 'search-result')
+        self._highlighted_widgets = highlighted
+
+    def searchResultKey(self, result):
+        return result[1:]
+
+    def focusSearchResult(self, size, result):
+        self.listbox.revealSearchMatch(self._w.listbox_size(size, True), *result)
+
+    def mouse_event(self, size, event, button, col, row, focus):
+        handled = super().mouse_event(size, event, button, col, row, focus)
+        if (handled and button == urwid.MouseButton.LEFT and self.search_query
+                and self.app.frame.body is self):
+            self.refreshSearch()
+        return handled
+
     def keypress(self, size, key):
+        if self.searchKeypress(size, key):
+            return None
         if not self.app.input_buffer:
+            activation = urwid.command_map[key] == keymap.ACTIVATE
             key = super().keypress(size, key)
+            if (key is None and activation and self.search_query
+                    and self.app.frame.body is self):
+                self.refreshSearch()
         keys = self.app.input_buffer + [key]
         commands = self.app.config.keymap.getCommands(keys)
+        if self.handleSearchCommands(commands, size):
+            self.app.clearInputBuffer()
+            return None
         if keymap.TOGGLE_REVIEWED in commands:
             self.toggleReviewed()
             self.refresh()

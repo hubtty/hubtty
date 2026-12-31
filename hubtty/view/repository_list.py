@@ -559,14 +559,14 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
             key = super().keypress(size, key)
         keys = self.app.input_buffer + [key]
         commands = self.app.config.keymap.getCommands(keys)
-        ret = self.handleCommands(commands)
+        ret = self.handleCommands(commands, size)
         if ret is True:
             if keymap.FURTHER_INPUT not in commands:
                 self.app.clearInputBuffer()
             return None
         return key
 
-    def handleCommands(self, commands):
+    def handleCommands(self, commands, size):
         if keymap.TOGGLE_LIST_REVIEWED in commands:
             self.unreviewed = not self.unreviewed
             self.refresh()
@@ -605,4 +605,4 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
             self.app.status.update()
             self.refresh()
             return True
-        return self.handleSearchCommands(commands)
+        return self.handleSearchCommands(commands, size)

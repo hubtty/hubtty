@@ -569,7 +569,7 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
             key = super().keypress(size, key)
         keys = self.app.input_buffer + [key]
         commands = self.app.config.keymap.getCommands(keys)
-        ret = self.handleCommands(commands)
+        ret = self.handleCommands(commands, size)
         if ret is True:
             if keymap.FURTHER_INPUT not in commands:
                 self.app.clearInputBuffer()
@@ -579,7 +579,7 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
     def onResize(self):
         self.chooseColumns()
 
-    def handleCommands(self, commands):
+    def handleCommands(self, commands, size):
         if keymap.TOGGLE_LIST_REVIEWED in commands:
             self.unreviewed = not self.unreviewed
             self.refresh()
@@ -711,7 +711,7 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
         if keymap.REOPEN_PR in commands:
             self.reopenPullRequest()
             return True
-        return self.handleSearchCommands(commands)
+        return self.handleSearchCommands(commands, size)
 
     def onSelect(self, button, pr_key):
         try:

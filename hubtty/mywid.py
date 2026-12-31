@@ -168,7 +168,7 @@ class TextButton(urwid.Button):
 
     def __init__(self, text, on_press=None, user_data=None, focus_map='focused'):
         super().__init__('', on_press=on_press, user_data=user_data)
-        self.text = urwid.Text(text)
+        self.text = SearchableText(text)
         self._w = urwid.AttrMap(self.text, None, focus_map=focus_map)
 
     def render(self, size, focus=False):
@@ -542,54 +542,80 @@ class YesNoDialog(ButtonDialog):
             return None
         return r
 
+SEARCH_TARGET = 'hubtty search target'
+
+
 class SearchableText(urwid.Text):
+    _search_style = None
+    _search_offset = None
+
     def set_text(self, markup):
-        self._markup = markup
         super().set_text(markup)
+        self._base_attrs = self._attrib
+        previous = self._search_style
+        self._search_style = None
+        self.search_offsets = []
+        if previous is not None and previous[0]:
+            self.search(*previous)
 
     def search(self, search, attribute):
-        if not search:
-            self.set_text(self._markup)
-            return
-        (text, attrs) = urwid.util.decompose_tagmarkup(self._markup)
-        last = 0
-        found = False
-        while True:
-            start = text.find(search, last)
-            if start < 0:
-                break
-            found = True
-            end = start + len(search)
-            i = 0
-            newattrs = []
-            for attr, al in attrs:
-                if i + al <= start:
-                    i += al
-                    newattrs.append((attr, al))
-                    continue
-                if i >= end:
-                    i += al
-                    newattrs.append((attr, al))
-                    continue
-                before = max(start - i, 0)
-                after = max(i + al - end, 0)
-                if before:
-                    newattrs.append((attr, before))
-                newattrs.append((attribute, len(search)))
-                if after:
-                    newattrs.append((attr, after))
-                i += al
-            if i < start:
-                newattrs.append((None, start-i))
-                i += start-i
-            if i < end:
-                newattrs.append((attribute, len(search)))
-            last = start + 1
-            attrs = newattrs
-        self._text = text
-        self._attrib = attrs
+        if self._search_style == (search, attribute):
+            return bool(self.search_offsets)
+        self._search_style = (search, attribute)
+        self.search_offsets = []
+        ranges = []
+        if search and isinstance(self._text, str):
+            start = self._text.find(search)
+            while start >= 0:
+                self.search_offsets.append(start)
+                # Keep overlapping matches as separate targets but paint their union.
+                end = start + len(search)
+                if ranges and start <= ranges[-1][1]:
+                    ranges[-1] = (ranges[-1][0], end)
+                else:
+                    ranges.append((start, end))
+                start = self._text.find(search, start + 1)
+
+        attrs = self._base_attrs
+        if ranges:
+            attrs = []
+            original = iter(self._base_attrs)
+            pos = run_end = 0
+            style = None
+
+            def advance(end, highlight=False):
+                nonlocal pos, run_end, style
+                while pos < end:
+                    if pos == run_end:
+                        style, length = next(original, (None, len(self._text) - pos))
+                        run_end += length
+                    stop = min(end, run_end)
+                    if stop > pos:
+                        urwid.util.rle_append_modify(attrs, (attribute if highlight else style, stop - pos))
+                    pos = stop
+
+            for start, end in ranges:
+                advance(start)
+                advance(end, highlight=True)
+            advance(len(self._text))
+        if self._attrib != attrs:
+            self._attrib = attrs
+            self._invalidate()
+        return bool(self.search_offsets)
+
+    def setSearchTarget(self, offset):
+        self._search_offset = offset
         self._invalidate()
-        return found
+
+    def render(self, size, focus=False):
+        canvas = super().render(size, focus)
+        if self._search_offset is not None and canvas.cols() and canvas.rows():
+            layout = self.get_line_translation(canvas.cols())
+            _, row = calc_coords(self._text, layout, self._search_offset)
+            # Parent canvases translate the coordinates without moving the terminal cursor.
+            canvas = urwid.CompositeCanvas(canvas)
+            canvas.coords[SEARCH_TARGET] = (0, row, None)
+        return canvas
 
 class Searchable:
     def searchInit(self):
@@ -613,7 +639,7 @@ class Searchable:
                 return True
             else:
                 commands = self.app.config.keymap.getCommands([key])
-                if self.handleSearchCommands(commands):
+                if self.handleSearchCommands(commands, size):
                     return True
                 self.app.status.update(title=self.title)
                 if not self.search:
@@ -623,20 +649,20 @@ class Searchable:
                     return True
         return False
 
-    def handleSearchCommands(self, commands):
+    def handleSearchCommands(self, commands, size):
         if keymap.INTERACTIVE_SEARCH in commands:
             if self.search is None:
                 self.searchStart()
             else:
-                self.moveSearchResult(1)
+                self.moveSearchResult(size, 1)
             return True
         if not self.search_query:
             return False
         if keymap.NEXT_SEARCH_RESULT in commands:
-            self.moveSearchResult(1)
+            self.moveSearchResult(size, 1)
             return True
         if keymap.PREV_SEARCH_RESULT in commands:
-            self.moveSearchResult(-1)
+            self.moveSearchResult(size, -1)
             return True
         return False
 
@@ -660,22 +686,28 @@ class Searchable:
         self.results = [i for i, line in enumerate(self.listbox.body)
                         if hasattr(line, 'search') and line.search(self.search_query, 'search-result')]
 
-    def moveSearchResult(self, direction):
+    def searchResultKey(self, result):
+        return self.listbox.body[result]
+
+    def focusSearchResult(self, size, result):
+        self.listbox.set_focus(result)
+
+    def moveSearchResult(self, size, direction):
         if not self.search_query:
             return
         self.refreshSearch()
         if not self.results:
             return
         index = 0 if direction > 0 else len(self.results) - 1
-        for i, pos in enumerate(self.results):
-            if self.listbox.body[pos] is self.last_search_result:
+        for i, result in enumerate(self.results):
+            if self.searchResultKey(result) == self.last_search_result:
                 index = (i + direction) % len(self.results)
                 break
         dest = self.results[index]
-        self.listbox.set_focus(dest)
-        self.last_search_result = self.listbox.body[dest]
+        self.focusSearchResult(size, dest)
+        self.last_search_result = self.searchResultKey(dest)
 
-class HyperText(urwid.Text):
+class HyperText(SearchableText):
     def selectable(self):
         return bool(self.selectable_items)
 

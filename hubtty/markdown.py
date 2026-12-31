@@ -28,7 +28,7 @@ def build_segment_widgets(segments, transform, *, prefix=''):
     """Build segment widgets, keeping a leading prefix with prose if possible."""
     widgets = []
     if prefix and (not segments or segments[0][0] != 'text'):
-        widgets.append(urwid.Text(prefix))
+        widgets.append(mywid.SearchableText(prefix))
         prefix = ''
     widgets.extend(_build_segment_widget(segment, transform, prefix if i == 0 else '')
                    for i, segment in enumerate(segments))
@@ -38,7 +38,7 @@ def build_segment_widgets(segments, transform, *, prefix=''):
 def _text_widget(markup, *, link_attr_map=None):
     if any(isinstance(item, mywid.Link) for _, item in Renderer._markup_spans(markup)):
         return mywid.HyperText(markup, link_attr_map=link_attr_map)
-    return urwid.Text(markup)
+    return mywid.SearchableText(markup)
 
 
 def _build_segment_widget(segment, transform, prefix):

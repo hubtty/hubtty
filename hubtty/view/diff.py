@@ -740,7 +740,7 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
             key = super().keypress(size, key)
         keys = self.app.input_buffer + [key]
         commands = self.app.config.keymap.getCommands(keys)
-        if self.handleSearchCommands(commands):
+        if self.handleSearchCommands(commands, size):
             self.app.clearInputBuffer()
             self._afterInput(self._w.listbox_size(size, True), old_focus)
             return None

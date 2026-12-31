@@ -171,6 +171,10 @@ config file or the command line.
 
 Run ``hubtty --print-keymap`` for a list of commands that can be bound.
 
+The ``interactive-search``, ``next-search-result``, and
+``previous-search-result`` commands search within views.
+``pull-request-search`` opens the separate pull request query dialog.
+
 For example, if your terminal intercepts ``Ctrl+O``, move pull request search
 and interactive search to different keys:
 

@@ -41,6 +41,20 @@ Press ``Ctrl+O`` to search the local pull request cache. For example, use
 ``author:self state:open`` for your open pull requests or
 ``is:open is:reviewer`` for open pull requests you've already reviewed. Use :ref:`dashboards` to bind queries you run often to a key.
 
+Search within a screen
+----------------------
+
+Press ``Ctrl+S`` (``/`` in the vi keymap) to highlight text in the repository
+list, pull request list, pull request details, or either diff view. Type a
+case-sensitive substring and press ``Enter`` to finish. Press ``F3`` (``n`` in
+the vi keymap) for the next match or ``Shift+F3`` (``N`` in the vi keymap) for
+the previous match. Jumps wrap in both directions. In pull request details,
+hidden comments and collapsed sections aren't searched until you reveal them.
+
+In pull request details, ``n`` and ``p`` still go to the next and previous pull
+request in the default keymap. In the vi keymap, use ``]p`` and ``[p`` instead.
+In-screen search does not change the pull request query from ``Ctrl+O``.
+
 Track sync and work offline
 ---------------------------
 
