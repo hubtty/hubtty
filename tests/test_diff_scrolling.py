@@ -88,6 +88,10 @@ def test_f3_review_binding_only_runs_without_a_query(diff_view):
     assert not view.results
     view.reviewKey.assert_not_called()
 
+    assert view.keypress(SIZE, 'esc') is None
+    assert view.keypress(SIZE, 'f3') is None
+    view.reviewKey.assert_called_once_with(review)
+
 
 def test_ctrl_z_suspends_without_ending_diff_search(diff_view, suspend_loop):
     view = diff_view

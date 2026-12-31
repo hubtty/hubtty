@@ -180,6 +180,9 @@ def test_f3_custom_command_only_runs_without_a_query(list_view):
     assert view.search_result_index == 0
     app.runCustomCommand.assert_not_called()
 
+    loop.process_input(['esc', 'f3'])
+    app.runCustomCommand.assert_called_once_with(command)
+
 
 def test_search_header_shows_count_and_position(list_view):
     view = list_view
@@ -205,6 +208,32 @@ def test_search_header_shows_count_and_position(list_view):
     view.listbox.body.remove(second)
     view.refreshSearch()
     view.app.status.update.assert_called_with(title='Search: read · 1 match')
+
+
+@pytest.mark.parametrize('finish', [False, True], ids=['while-typing', 'after-enter'])
+def test_escape_clears_the_search_without_leaving_the_screen(list_view, finish):
+    view = list_view
+    view.title = 'Results'
+    view.app.config.keymap = keymap.KeyMap({})
+    view.app.suspend_fallback_key = None
+    view.listbox.body.extend(mywid.SearchableText(text) for text in ('match one', 'match two'))
+    view.listbox.set_focus(0)
+    for key in ('ctrl s', *'match', 'f3'):
+        assert view.keypress(SIZE, key) is None
+    if finish:
+        assert view.keypress(SIZE, 'enter') is None
+        assert view.search is None
+        assert view.search_result_index == 0
+        assert len(view.results) == 2
+
+    assert view.keypress(SIZE, 'esc') is None
+    assert view.search is None
+    assert view.search_pattern is None
+    assert not view.results
+    assert view.last_search_result is None
+    assert all(not row.get_text()[1] for row in view.listbox.body)
+    view.app.status.update.assert_called_with(title='Results')
+    assert view.keypress(SIZE, 'esc') == 'esc'
 
 
 def test_next_match_uses_current_rows_after_reordering(list_view):

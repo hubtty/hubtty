@@ -649,6 +649,11 @@ class Searchable:
         return is_wide_char(ch, 0) or (len(ch) == 1 and ord(ch) >= 32)
 
     def searchKeypress(self, size, key):
+        if key == 'esc' and (self.search is not None or self.search_pattern is not None):
+            self.search = None
+            self.interactiveSearch('')
+            self.app.clearInputBuffer()
+            return True
         # Leave the search active when this key undoes an edit or suspends the app.
         if self.search is not None and key != self.app.suspend_fallback_key:
             if self.searchValidChar(key) or key == 'backspace':
@@ -664,7 +669,7 @@ class Searchable:
                     return True
                 self.search = None
                 self.app.status.update(title=self.searchTitle())
-                if key in ['enter', 'esc']:
+                if key == 'enter':
                     return True
         return False
 
