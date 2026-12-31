@@ -1611,6 +1611,7 @@ class PullRequestView(urwid.WidgetWrap):
             return None
         if ((keymap.NEXT_PR in commands) or
             (keymap.PREV_PR in commands)):
+            self.app.clearInputBuffer()
             widget = self.app.findPullRequestList()
             if widget:
                 if keymap.NEXT_PR in commands:

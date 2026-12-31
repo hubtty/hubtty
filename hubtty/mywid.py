@@ -594,6 +594,7 @@ class SearchableText(urwid.Text):
 class Searchable:
     def searchInit(self):
         self.search = None
+        self.search_query = None
         self.results = []
         self.current_result = 0
 
@@ -612,7 +613,8 @@ class Searchable:
                 return True
             else:
                 commands = self.app.config.keymap.getCommands([key])
-                if keymap.INTERACTIVE_SEARCH in commands:
+                if (keymap.INTERACTIVE_SEARCH in commands
+                        or (self.search_query and keymap.NEXT_SEARCH_RESULT in commands)):
                     self.nextSearchResult()
                     return True
                 else:
@@ -624,11 +626,25 @@ class Searchable:
                         return True
         return False
 
+    def handleSearchCommands(self, commands):
+        if keymap.INTERACTIVE_SEARCH in commands:
+            self.searchStart()
+            return True
+        if not self.search_query:
+            return False
+        if keymap.NEXT_SEARCH_RESULT in commands:
+            self.nextSearchResult()
+            return True
+        return False
+
     def searchStart(self):
+        if self.search_query:
+            self.interactiveSearch(None)
         self.search = ''
         self.app.status.update(title=("Search: "))
 
     def interactiveSearch(self, search):
+        self.search_query = search
         if search is not None:
             self.app.status.update(title=("Search: " + search))
         self.results = []

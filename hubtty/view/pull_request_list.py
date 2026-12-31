@@ -333,6 +333,8 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
              "Reverse the sort"),
             (keymap.INTERACTIVE_SEARCH,
              "Interactive search"),
+            (keymap.NEXT_SEARCH_RESULT,
+             "Jump to the next search match"),
             ]
 
     def help(self):
@@ -715,10 +717,7 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
         if keymap.REOPEN_PR in commands:
             self.reopenPullRequest()
             return True
-        if keymap.INTERACTIVE_SEARCH in commands:
-            self.searchStart()
-            return True
-        return False
+        return self.handleSearchCommands(commands)
 
     def onSelect(self, button, pr_key):
         try:

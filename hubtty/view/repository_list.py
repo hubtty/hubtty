@@ -228,6 +228,8 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
              "Rename selected repository topic"),
             (keymap.INTERACTIVE_SEARCH,
              "Interactive search"),
+            (keymap.NEXT_SEARCH_RESULT,
+             "Jump to the next search match"),
         ]
 
     def help(self):
@@ -599,7 +601,4 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
             self.app.status.update()
             self.refresh()
             return True
-        if keymap.INTERACTIVE_SEARCH in commands:
-            self.searchStart()
-            return True
-        return False
+        return self.handleSearchCommands(commands)

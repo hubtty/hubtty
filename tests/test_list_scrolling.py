@@ -102,6 +102,57 @@ def test_ctrl_z_suspends_without_ending_list_search(list_view, monkeypatch):
     assert view.results == [1]
 
 
+@pytest.mark.parametrize('bindings,start,advance', [({}, 'ctrl s', 'f3'), (keymap.VI_KEYMAP, '/', 'n')])
+def test_next_match_wraps_in_lists(list_view, bindings, start, advance):
+    view = list_view
+    view.title = 'Results'
+    view.app.config.keymap = keymap.KeyMap(bindings)
+    view.app.suspend_fallback_key = None
+    view.listbox.body.extend(mywid.SearchableText(text) for text in ('needle 1', 'other', 'needle 2'))
+    view.listbox.set_focus(1)
+
+    assert view.keypress(SIZE, advance) == advance
+    assert view.listbox.focus_position == 1
+    for key in (start, *'needle', 'enter'):
+        assert view.keypress(SIZE, key) is None
+    assert view.search is None
+    for position in (0, 2, 0):
+        assert view.keypress(SIZE, advance) is None
+        assert view.listbox.focus_position == position
+
+
+def test_f3_custom_command_only_runs_without_a_query(list_view):
+    view = list_view
+    view.title = 'Results'
+    app = view.app
+    app.config.keymap = keymap.KeyMap({})
+    app.config.dashboards = {}
+    command = {'key': 'f3', 'command': ['echo', 'custom']}
+    app.config.custom_commands = {'f3': command}
+    app.suspend_fallback_key = None
+    view.listbox.body.append(mywid.SearchableText('match'))
+    loop = urwid.MainLoop(view, screen=ScriptedScreen(size=SIZE),
+                          unhandled_input=partial(App.unhandledInput, app))
+
+    loop.process_input(['f3'])
+    app.runCustomCommand.assert_called_once_with(command)
+    app.runCustomCommand.reset_mock()
+
+    loop.process_input(['ctrl s', *'match', 'enter', 'f3'])
+    assert view.results == [0]
+    app.runCustomCommand.assert_not_called()
+
+
+def test_vi_pr_navigation_does_not_share_the_next_match_key():
+    vi = keymap.KeyMap(keymap.VI_KEYMAP)
+    assert vi.getCommands(['n']) == [keymap.NEXT_SEARCH_RESULT]
+    assert vi.getCommands([']', 'p']) == [keymap.NEXT_PR]
+    assert vi.getCommands(['[', 'p']) == [keymap.PREV_PR]
+    default = keymap.KeyMap({})
+    assert default.getCommands(['n']) == [keymap.NEXT_PR]
+    assert default.getCommands(['p']) == [keymap.PREV_PR]
+
+
 def test_list_scrollbar_supports_track_click_and_drag_even_when_idle():
     app = mock_app()
     activate = Mock()

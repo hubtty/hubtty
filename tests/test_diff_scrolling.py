@@ -70,6 +70,25 @@ def suspend_loop(diff_view, monkeypatch):
     return app.loop
 
 
+def test_f3_review_binding_only_runs_without_a_query(diff_view):
+    view = diff_view
+    review = {'key': 'f3', 'approval': 'APPROVE'}
+    view.app.config.reviewkeys = {'f3': review}
+    view.reviewKey = Mock()
+
+    assert view.keypress(SIZE, 'f3') is None
+    view.reviewKey.assert_called_once_with(review)
+    view.reviewKey.reset_mock()
+
+    for key in ('ctrl s', *'new 2', 'f3'):
+        assert view.keypress(SIZE, key) is None
+    assert view.results
+    for key in (*'no-match', 'enter', 'f3'):
+        assert view.keypress(SIZE, key) is None
+    assert not view.results
+    view.reviewKey.assert_not_called()
+
+
 def test_ctrl_z_suspends_without_ending_diff_search(diff_view, suspend_loop):
     view = diff_view
     suspend_loop.process_input(['ctrl s', *'new '])
@@ -87,6 +106,19 @@ def test_ctrl_z_suspends_without_ending_diff_search(diff_view, suspend_loop):
     suspend_loop.process_input(['2'])
     assert view.search == 'new 2'
     assert 0 < len(view.results) < len(results)
+
+
+@pytest.mark.parametrize('bindings,start,advance', [({}, 'ctrl s', 'f3'), (keymap.VI_KEYMAP, '/', 'n')])
+def test_next_match_wraps_in_diffs(diff_view, bindings, start, advance):
+    view = diff_view
+    view.app.config.keymap = keymap.KeyMap(bindings)
+    for key in (start, *'new 24', 'enter'):
+        assert view.keypress(SIZE, key) is None
+    first, second = view.results
+    for position in (first, second, first):
+        assert view.keypress(SIZE, advance) is None
+        assert view.listbox.focus_position == position
+        view.render(SIZE, focus=True)
 
 
 def focus_first_new_line(view):

@@ -253,6 +253,8 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
         ] if not self._multi_commit else []) + [
             (keymap.INTERACTIVE_SEARCH,
              "Interactive search"),
+            (keymap.NEXT_SEARCH_RESULT,
+             "Jump to the next search match"),
             (keymap.TOGGLE_DIFF_VIEW,
              "Toggle between unified and side-by-side diff"),
             (keymap.TOGGLE_GENERATED_FILES,
@@ -713,7 +715,10 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
             self.file_reminder.set('', '')
 
     def keypress(self, size, key):
+        old_focus = self.listbox.focus
         if self.searchKeypress(size, key):
+            if old_focus is not self.listbox.focus:
+                self._afterInput(self._w.listbox_size(size, True), old_focus)
             return None
 
         if key == self.app.suspend_fallback_key:
@@ -731,6 +736,10 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
             key = super().keypress(size, key)
         keys = self.app.input_buffer + [key]
         commands = self.app.config.keymap.getCommands(keys)
+        if self.handleSearchCommands(commands):
+            self.app.clearInputBuffer()
+            self._afterInput(self._w.listbox_size(size, True), old_focus)
+            return None
         self._afterInput(self._w.listbox_size(size, True), old_focus,
                          closing=keymap.PREV_SCREEN in commands)
         if keymap.NEXT_COMMIT in commands:
@@ -740,9 +749,6 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
         if keymap.PREV_COMMIT in commands:
             if not self._multi_commit:
                 self.moveCommit(-1)
-            return None
-        if keymap.INTERACTIVE_SEARCH in commands:
-            self.searchStart()
             return None
         if keymap.TOGGLE_DIFF_VIEW in commands:
             self.toggleDiffView()

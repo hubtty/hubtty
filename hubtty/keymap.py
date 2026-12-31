@@ -45,6 +45,8 @@ PR_SEARCH = 'pull request search'
 REFINE_PR_SEARCH = 'refine pull request search'
 LIST_HELD = 'list held pull requests'
 SYNC_TASKS = 'sync tasks'
+INTERACTIVE_SEARCH = 'interactive search'
+NEXT_SEARCH_RESULT = 'next search result'
 # Pull requests screen:
 TOGGLE_REVIEWED = 'toggle reviewed'
 TOGGLE_HIDDEN = 'toggle hidden'
@@ -86,7 +88,6 @@ NEXT_SELECTABLE = 'next selectable'
 PREV_SELECTABLE = 'prev selectable'
 NEXT_COMMIT = 'next commit'
 PREV_COMMIT = 'prev commit'
-INTERACTIVE_SEARCH = 'interactive search'
 TOGGLE_DIFF_VIEW = 'toggle diff view'
 TOGGLE_GENERATED_FILES = 'toggle generated files'
 # Special:
@@ -120,6 +121,8 @@ DEFAULT_KEYMAP = {
     REFINE_PR_SEARCH: 'meta o',
     LIST_HELD: 'f12',
     SYNC_TASKS: 'ctrl t',
+    INTERACTIVE_SEARCH: 'ctrl s',
+    NEXT_SEARCH_RESULT: 'f3',
 
     TOGGLE_REVIEWED: 'v',
     TOGGLE_HIDDEN: 'k',
@@ -161,7 +164,6 @@ DEFAULT_KEYMAP = {
     PREV_SELECTABLE: 'shift tab',
     NEXT_COMMIT: '>',
     PREV_COMMIT: '<',
-    INTERACTIVE_SEARCH: 'ctrl s',
     TOGGLE_DIFF_VIEW: 'f2',
     TOGGLE_GENERATED_FILES: 'G',
 }
@@ -182,6 +184,9 @@ VI_KEYMAP = {
     CURSOR_MAX_LEFT: ['g', '^', 'home', 'ctrl a'],
     CURSOR_MAX_RIGHT: ['G', '$', 'end'],
     INTERACTIVE_SEARCH: '/',
+    NEXT_SEARCH_RESULT: 'n',
+    NEXT_PR: [[']', 'p']],
+    PREV_PR: [['[', 'p']],
     TOGGLE_REVIEWED: [['t', 'r']],
     TOGGLE_HIDDEN: [['t', 'h']],
     TOGGLE_LIST_REVIEWED: [['t', 'R']],
