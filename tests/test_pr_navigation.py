@@ -41,11 +41,15 @@ def test_search_highlights_preserve_link_markup_and_activation():
     urwid.connect_signal(link, 'selected', selected)
     text = mywid.HyperText([link, ('bold', 'aba'), ' tail'])
 
-    assert text.search(mywid.compileSearchPattern('ABA', 'insensitive'), 'search-result')
+    pattern = mywid.compileSearchPattern('ABA', 'insensitive')
+    assert text.search(pattern, 'search-result')
     assert text.search_offsets == [0, 2]
     assert text.get_text()[1][0] == ('search-result', 5)
+    assert text.search(pattern, 'search-result', current_offset=0)
+    assert text.get_text()[1][:2] == [('current-search-result', 3), ('search-result', 2)]
+    assert text.search(pattern, 'search-result', current_offset=2)
     text.focusFirstItem()
-    assert text.get_text()[1][0] == ('search-result', 5)
+    assert text.get_text()[1][:2] == [('search-result', 2), ('current-search-result', 3)]
     text.select()
     selected.assert_called_once_with(link)
 

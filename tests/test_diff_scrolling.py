@@ -122,7 +122,9 @@ def test_search_navigation_wraps_in_diffs(diff_view, bindings, start, advance, b
                           (advance, first), (advance, second), (back, first)):
         assert view.keypress(SIZE, key) is None
         assert view.listbox.focus_position == position
-        view.render(SIZE, focus=True)
+        canvas = view.render(SIZE, focus=True)
+        assert any('current-search-result' in (attr.layers if isinstance(attr, urwid.LayeredAttr) else (attr,))
+                   for line in canvas.content() for attr, _, _ in line)
 
 
 def test_next_match_uses_current_diff_rows_after_inserting_an_editor(diff_view):

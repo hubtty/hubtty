@@ -49,8 +49,9 @@ list, pull request list, pull request details, or either diff view. Type a
 substring and press ``Enter`` to finish. Search is case-sensitive by default;
 use :ref:`search-case` to change it. Press ``F3`` (``n`` in the vi keymap) for
 the next match or ``Shift+F3`` (``N`` in the vi keymap) for the previous match.
-Jumps wrap in both directions. In pull request details, hidden comments and
-collapsed sections aren't searched until you reveal them.
+Jumps wrap in both directions, and the current match is highlighted
+separately from the other matches. In pull request details, hidden comments
+and collapsed sections aren't searched until you reveal them.
 
 In pull request details, ``n`` and ``p`` still go to the next and previous pull
 request in the default keymap. In the vi keymap, use ``]p`` and ``[p`` instead.

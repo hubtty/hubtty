@@ -544,6 +544,8 @@ class YesNoDialog(ButtonDialog):
         return r
 
 SEARCH_TARGET = 'hubtty search target'
+SEARCH_RESULT = 'search-result'
+CURRENT_SEARCH_RESULT = 'current-search-result'
 
 
 def compileSearchPattern(query, mode):
@@ -566,17 +568,20 @@ class SearchableText(urwid.Text):
         if previous is not None and previous[0]:
             self.search(*previous)
 
-    def search(self, pattern, attribute):
-        if self._search_style == (pattern, attribute):
+    def search(self, pattern, attribute, current_offset=None):
+        if self._search_style == (pattern, attribute, current_offset):
             return bool(self.search_offsets)
-        self._search_style = (pattern, attribute)
+        self._search_style = (pattern, attribute, current_offset)
         self.search_offsets = []
         ranges = []
+        current = None
         if pattern is not None and isinstance(self._text, str):
             match = pattern.search(self._text)
             while match is not None:
                 start, end = match.span()
                 self.search_offsets.append(start)
+                if start == current_offset:
+                    current = (start, end)
                 # Keep overlapping matches as separate targets but paint their union.
                 if ranges and start <= ranges[-1][1]:
                     ranges[-1] = (ranges[-1][0], end)
@@ -591,7 +596,7 @@ class SearchableText(urwid.Text):
             pos = run_end = 0
             style = None
 
-            def advance(end, highlight=False):
+            def advance(end, highlight=None):
                 nonlocal pos, run_end, style
                 while pos < end:
                     if pos == run_end:
@@ -599,12 +604,15 @@ class SearchableText(urwid.Text):
                         run_end += length
                     stop = min(end, run_end)
                     if stop > pos:
-                        urwid.util.rle_append_modify(attrs, (attribute if highlight else style, stop - pos))
+                        urwid.util.rle_append_modify(attrs, (style if highlight is None else highlight, stop - pos))
                     pos = stop
 
             for start, end in ranges:
                 advance(start)
-                advance(end, highlight=True)
+                if current is not None and start <= current[0] < end:
+                    advance(current[0], attribute)
+                    advance(current[1], CURRENT_SEARCH_RESULT)
+                advance(end, attribute)
             advance(len(self._text))
         if self._attrib != attrs:
             self._attrib = attrs
@@ -684,15 +692,29 @@ class Searchable:
         return self.title if self.search is None else 'Search: ' + self.search
 
     def interactiveSearch(self, search):
+        self.setCurrentSearchResult(None)
         self.search_pattern = compileSearchPattern(search, self.app.config.search_case)
-        self.last_search_result = None
         if search is not None:
             self.app.status.update(title=self.searchTitle())
         self.refreshSearch()
 
+    def highlightSearchResult(self, row, current):
+        return row.search(self.search_pattern, CURRENT_SEARCH_RESULT if current else SEARCH_RESULT)
+
+    def setCurrentSearchResult(self, result):
+        previous = self.last_search_result
+        if previous == result:
+            return
+        self.last_search_result = result
+        if previous is not None:
+            self.highlightSearchResult(previous, False)
+        if result is not None:
+            self.highlightSearchResult(result, True)
+
     def refreshSearch(self):
-        self.results = [i for i, line in enumerate(self.listbox.body)
-                        if hasattr(line, 'search') and line.search(self.search_pattern, 'search-result')]
+        self.results = [i for i, row in enumerate(self.listbox.body)
+                        if hasattr(row, 'search')
+                        and self.highlightSearchResult(row, row is self.last_search_result)]
 
     def searchResultKey(self, result):
         return self.listbox.body[result]
@@ -712,8 +734,8 @@ class Searchable:
                 index = (i + direction) % len(self.results)
                 break
         dest = self.results[index]
+        self.setCurrentSearchResult(self.searchResultKey(dest))
         self.focusSearchResult(size, dest)
-        self.last_search_result = self.searchResultKey(dest)
 
 class HyperText(SearchableText):
     def selectable(self):

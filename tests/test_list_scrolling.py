@@ -125,6 +125,13 @@ def test_search_navigation_wraps_in_lists(list_view, bindings, start, advance, b
                           (advance, 2), (back, 0)):
         assert view.keypress(SIZE, key) is None
         assert view.listbox.focus_position == position
+        for match in view.results:
+            style = 'current-search-result' if match == position else 'search-result'
+            assert view.listbox.body[match].get_text()[1][0] == (style, 6)
+
+    view.keypress(SIZE, start)
+    assert not view.results
+    assert all(not row.get_text()[1] for row in view.listbox.body)
 
 
 @pytest.mark.parametrize('mode,lowercase,mixed_case', [
@@ -148,7 +155,7 @@ def test_list_search_case(list_view, mode, lowercase, mixed_case):
         for position in results:
             assert view.keypress(SIZE, 'f3') is None
             assert view.listbox.focus_position == position
-            assert view.listbox.focus.get_text()[1] == [('search-result', 3)]
+            assert view.listbox.focus.get_text()[1] == [('current-search-result', 3)]
 
 
 def test_f3_custom_command_only_runs_without_a_query(list_view):
@@ -193,7 +200,7 @@ def test_next_match_uses_current_rows_after_reordering(list_view):
     third.set_text('updated match')
     view.keypress(SIZE, 'f3')
     assert view.listbox.focus is third
-    assert third.get_text()[1][-1] == ('search-result', 5)
+    assert third.get_text()[1][-1] == ('current-search-result', 5)
 
     view.listbox.body.remove(third)
     view.keypress(SIZE, 'f3')
@@ -342,18 +349,17 @@ def test_pr_search_reveals_matches_inside_wrapped_content(searchable_pr, width, 
     view.app.config.search_case = 'smartcase'
     for key in (start, *'needle', 'enter'):
         assert view.keypress(size, key) is None
-    for expected in ('Needle-branch', 'First Needle description', 'Second Needle description',
-                     'Needle commit', 'Inline Needle comment', 'Needle-branch'):
-        assert view.keypress(size, advance) is None
+    matches = ('Needle-branch', 'First Needle description', 'Second Needle description',
+               'Needle commit', 'Inline Needle comment')
+    jumps = [(advance, expected) for expected in (*matches, matches[0])]
+    jumps.extend((back, expected) for expected in reversed(matches))
+    for key, expected in jumps:
+        assert view.keypress(size, key) is None
         canvas = view.render(size, focus=True)
-        assert any(expected in line for line in canvas.decoded_text)
         highlighted = [attr.layers if isinstance(attr, urwid.LayeredAttr) else (attr,)
-                       for line in canvas.content() for attr, _, text in line if b'Needle' in text]
-        assert any('search-result' in layers for layers in highlighted), expected
-    for expected in ('Inline Needle comment', 'Needle commit', 'Second Needle description',
-                     'First Needle description', 'Needle-branch'):
-        assert view.keypress(size, back) is None
-        assert any(expected in line for line in view.render(size, focus=True).decoded_text)
+                       for line, content in zip(canvas.decoded_text, canvas.content()) if expected in line
+                       for attr, _, text in content if b'Needle' in text]
+        assert any('current-search-result' in layers for layers in highlighted), expected
     view.app.openURL.assert_not_called()
 
 

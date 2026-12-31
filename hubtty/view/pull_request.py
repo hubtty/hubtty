@@ -1618,14 +1618,20 @@ class PullRequestView(urwid.WidgetWrap, mywid.Searchable):
     def refreshSearch(self):
         self.results = []
         highlighted = set()
+        current_widget, current_offset = self.last_search_result or (None, None)
         for position, row in enumerate(self.listbox.body):
             for widget in self._searchableText(row):
-                if widget.search(self.search_pattern, 'search-result'):
+                offset = current_offset if widget is current_widget else None
+                if widget.search(self.search_pattern, mywid.SEARCH_RESULT, offset):
                     highlighted.add(widget)
-                    self.results.extend((position, widget, offset) for offset in widget.search_offsets)
+                    self.results.extend((position, widget, start) for start in widget.search_offsets)
         for widget in self._highlighted_widgets - highlighted:
-            widget.search(None, 'search-result')
+            widget.search(None, mywid.SEARCH_RESULT)
         self._highlighted_widgets = highlighted
+
+    def highlightSearchResult(self, result, current):
+        widget, offset = result
+        return widget.search(self.search_pattern, mywid.SEARCH_RESULT, offset if current else None)
 
     def searchResultKey(self, result):
         return result[1:]
