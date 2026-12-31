@@ -1,5 +1,4 @@
-# This is an example ~/.config/hubtty/hubtty.yaml with an exhaustive listing of
-# options with commentary.
+# Example ~/.config/hubtty/hubtty.yaml for OpenShift reviews.
 
 # This section lists the servers that Hubtty can talk to.  Multiple
 # servers may be listed; by default, Hubtty will use the first one
@@ -9,27 +8,22 @@ servers:
   - name: github.com
     git-root: ~/hubtty/
     # url: https://github.com/
-    # api-url: https://api.github.com/
     # additional-repositories:
     #   - hubtty/hubtty
 
 # Each server section can have the following fields:
 # A name that describes the server, to reference on the command line. [required]
 #  - name: sample
-# The URL of the Github server.  HTTPS should be preferred.
-# Defaults to https://github.com/.
-#    url: https://example.org/
+# Web URL for links and sign-in. Defaults to https://github.com/.
+#    url: https://github.com/
 # API base URL. Defaults to https://api.github.com/ independently of url.
 # Hubtty sends the server's token here. Use a trusted HTTPS endpoint.
 #    api-url: https://api.github.com/
-# A location where Hubtty should store its git repositories.  These
-# can be the same git repositories where you do your own work --
-# Hubtty will not modify them unless you tell it to, and even then the
-# normal git protections against losing work remain in place. [required]
+# Directory where Hubtty finds or clones repositories. Use a dedicated
+# directory to keep review refs separate from development clones. [required]
 #    git-root: ~/git/
-# The URL to clone git repos. By default, <url> is used. For a list
-# of valid URLs, see:
-# https://www.kernel.org/pub/software/scm/git/docs/git-clone.html#URLS
+# Base URL for Git clones and fetches. Defaults to https://github.com/
+# independently of url. Use SSH if your GitHub SSH credentials are configured.
 #    git-url: ssh://git@github.com
 # The location of Hubtty's sqlite database.  If you have more than one
 # server, you should specify a dburi for any additional servers.
@@ -45,9 +39,8 @@ servers:
 # Hubtty uses a lock file per server to prevent multiple processes
 # from running at the same time. Example:
 #    lock-file: /run/lockme.lock
-# By default hubtty lists all repositories to which the user has explicit
-# permission.  You can add extra repositories to this list using the
-# additional-repositories. Example:
+# Add repositories that aren't returned by GitHub's authenticated repository
+# listing. This does not grant access or subscribe you to the repository.
 #    additional-repositories:
 #      - hubtty/hubtty
 
@@ -120,8 +113,9 @@ servers:
 #     diff: 'd'
 #   - name: custom
 #     review: ['r', 'R']
-#   - name: osx # MacOS blocks ctrl+o
+#   - name: terminal # Use if the terminal intercepts Ctrl+O.
 #     pr-search: 'ctrl s'
+#     interactive-search: 'ctrl i'
 # To specify a sequence of keys, they must be a list of keystrokes
 # within a list of key series.  For example:
 #   - name: vi
@@ -189,8 +183,8 @@ commentlinks:
 
 # This section defines default sorting options for the pull request
 # list. The "sort-by" key specifies the sort order, which can be
-# 'number', 'updated', or 'last-seen'.  The 'reverse' key specifies
-# ascending (true) or descending (false) order.
+# 'number', 'updated', 'last-seen', or 'repository'. Use a list for multiple
+# fields. Set 'reverse' to true for descending order (default: false).
 # pr-list-options:
 #   sort-by: 'number'
 #   reverse: false
@@ -232,13 +226,9 @@ generated-files:
 # with your terminal's mouse handling, uncomment the following line:
 # handle-mouse: false
 
-# Closed pull requests that are older than two months are removed from
-# the local database (and their refs are removed from the local git repos
-# so that git may garbage collect them).  If you would like to change
-# the expiration delay or disable it, uncomment the following line.
-# The time interval is specified in the same way as the "age:" term in
-# Github's search syntax.  To disable it altogether, set the value to
-# the empty string.
+# Prune closed pull requests whose last update is older than this interval.
+# Hubtty removes their cached records and local pull request head refs.
+# Use the same units as Hubtty's age: filter, or an empty string to disable.
 # expire-age: '2 months'
 
 # Uncomment the following lines to Hide comments by default that match
@@ -267,7 +257,7 @@ dashboards:
   - name: "My pull requests"
     query: "author:self state:open"
     key: "f2"
-  - name: "Incoming reviews"
+  - name: "Pull requests I've reviewed"
     query: "is:open is:reviewer"
     key: "f3"
   - name: "Starred pull requests"

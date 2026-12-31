@@ -1,44 +1,23 @@
 Hubtty
 ======
 
-Hubtty is a console-based interface to the Github Code Review system.
+Hubtty is a terminal client for reviewing GitHub pull requests. Subscribe to
+multiple repositories and work through their pull requests from one place.
+Hubtty caches pull requests and Git data locally so you can read diffs and
+write reviews offline. It uploads queued reviews when you're back online.
 
-As compared to the web interface, the main advantages are:
+Hubtty is a fork of `Gertty <https://opendev.org/ttygroup/gertty>`_, a terminal
+client for Gerrit code review. Thanks to the Gertty contributors whose work
+made Hubtty possible.
 
- * Workflow -- the interface is designed to support a workflow similar
-   to reading network news or mail.  In particular, it is designed to
-   deal with a large number of review requests across a large number
-   of repositories.
-
- * Offline Use -- Hubtty syncs information about pull requests in subscribed
-   repositories to a local database and local git repos.  All review
-   operations are performed against that database and then synced back
-   to Github.
-
- * Speed -- user actions modify locally cached content and need not
-   wait for server interaction.
-
- * Convenience -- Hubtty downloads all pull requests to local git
-   repos.  Custom commands can be configured to bind keys to shell
-   actions with context variable interpolation -- open a PR in your
-   browser, check it out with ``gh``, or run any workflow you like.
-
-
-Contents:
+Start with :doc:`installation` to set up Hubtty, or jump to :doc:`usage` for
+the review workflow and default shortcuts.
 
 .. toctree::
-   :maxdepth: 1
+   :maxdepth: 2
 
-   installation.rst
-   configuration.rst
-   authentication.rst
-   usage.rst
-   contributing.rst
-
-Indices and tables
-==================
-
-* :ref:`genindex`
-* :ref:`modindex`
-* :ref:`search`
-
+   installation
+   authentication
+   usage
+   configuration
+   contributing
