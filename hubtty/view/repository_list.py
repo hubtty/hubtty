@@ -374,7 +374,7 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
         while i < len(self.listbox.body):
             current_row = self.listbox.body[i]
             self._deleteRow(current_row)
-        if self.search_query:
+        if self.search_pattern is not None:
             self.refreshSearch()
 
     def onSelect(self, button, data):

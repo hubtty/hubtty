@@ -12,6 +12,7 @@
 # License for the specific language governing permissions and limitations
 # under the License.
 
+import re
 from time import monotonic
 
 import urwid
@@ -545,6 +546,13 @@ class YesNoDialog(ButtonDialog):
 SEARCH_TARGET = 'hubtty search target'
 
 
+def compileSearchPattern(query, mode):
+    if not query:
+        return None
+    ignore_case = mode == 'insensitive' or (mode == 'smartcase' and not any(c.isupper() for c in query))
+    return re.compile(re.escape(query), re.IGNORECASE if ignore_case else 0)
+
+
 class SearchableText(urwid.Text):
     _search_style = None
     _search_offset = None
@@ -558,23 +566,23 @@ class SearchableText(urwid.Text):
         if previous is not None and previous[0]:
             self.search(*previous)
 
-    def search(self, search, attribute):
-        if self._search_style == (search, attribute):
+    def search(self, pattern, attribute):
+        if self._search_style == (pattern, attribute):
             return bool(self.search_offsets)
-        self._search_style = (search, attribute)
+        self._search_style = (pattern, attribute)
         self.search_offsets = []
         ranges = []
-        if search and isinstance(self._text, str):
-            start = self._text.find(search)
-            while start >= 0:
+        if pattern is not None and isinstance(self._text, str):
+            match = pattern.search(self._text)
+            while match is not None:
+                start, end = match.span()
                 self.search_offsets.append(start)
                 # Keep overlapping matches as separate targets but paint their union.
-                end = start + len(search)
                 if ranges and start <= ranges[-1][1]:
                     ranges[-1] = (ranges[-1][0], end)
                 else:
                     ranges.append((start, end))
-                start = self._text.find(search, start + 1)
+                match = pattern.search(self._text, start + 1)
 
         attrs = self._base_attrs
         if ranges:
@@ -620,7 +628,7 @@ class SearchableText(urwid.Text):
 class Searchable:
     def searchInit(self):
         self.search = None
-        self.search_query = None
+        self.search_pattern = None
         self.results = []
         self.last_search_result = None
 
@@ -656,7 +664,7 @@ class Searchable:
             else:
                 self.moveSearchResult(size, 1)
             return True
-        if not self.search_query:
+        if self.search_pattern is None:
             return False
         if keymap.NEXT_SEARCH_RESULT in commands:
             self.moveSearchResult(size, 1)
@@ -667,7 +675,7 @@ class Searchable:
         return False
 
     def searchStart(self):
-        if self.search_query:
+        if self.search_pattern is not None:
             self.interactiveSearch(None)
         self.search = ''
         self.app.status.update(title=self.searchTitle())
@@ -676,7 +684,7 @@ class Searchable:
         return self.title if self.search is None else 'Search: ' + self.search
 
     def interactiveSearch(self, search):
-        self.search_query = search
+        self.search_pattern = compileSearchPattern(search, self.app.config.search_case)
         self.last_search_result = None
         if search is not None:
             self.app.status.update(title=self.searchTitle())
@@ -684,7 +692,7 @@ class Searchable:
 
     def refreshSearch(self):
         self.results = [i for i, line in enumerate(self.listbox.body)
-                        if hasattr(line, 'search') and line.search(self.search_query, 'search-result')]
+                        if hasattr(line, 'search') and line.search(self.search_pattern, 'search-result')]
 
     def searchResultKey(self, result):
         return self.listbox.body[result]
@@ -693,7 +701,7 @@ class Searchable:
         self.listbox.set_focus(result)
 
     def moveSearchResult(self, size, direction):
-        if not self.search_query:
+        if self.search_pattern is None:
             return
         self.refreshSearch()
         if not self.results:

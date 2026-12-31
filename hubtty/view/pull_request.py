@@ -1485,7 +1485,7 @@ class PullRequestView(urwid.WidgetWrap, mywid.Searchable):
                 del self.message_rows[key]
                 listbox_index -= 1
             self._updateTestResults(pr, result_systems)
-        if self.search_query:
+        if self.search_pattern is not None:
             self.refreshSearch()
 
     def _add_link(self, name, url):
@@ -1620,7 +1620,7 @@ class PullRequestView(urwid.WidgetWrap, mywid.Searchable):
         highlighted = set()
         for position, row in enumerate(self.listbox.body):
             for widget in self._searchableText(row):
-                if widget.search(self.search_query, 'search-result'):
+                if widget.search(self.search_pattern, 'search-result'):
                     highlighted.add(widget)
                     self.results.extend((position, widget, offset) for offset in widget.search_offsets)
         for widget in self._highlighted_widgets - highlighted:
@@ -1635,7 +1635,7 @@ class PullRequestView(urwid.WidgetWrap, mywid.Searchable):
 
     def mouse_event(self, size, event, button, col, row, focus):
         handled = super().mouse_event(size, event, button, col, row, focus)
-        if (handled and button == urwid.MouseButton.LEFT and self.search_query
+        if (handled and button == urwid.MouseButton.LEFT and self.search_pattern is not None
                 and self.app.frame.body is self):
             self.refreshSearch()
         return handled
@@ -1646,7 +1646,7 @@ class PullRequestView(urwid.WidgetWrap, mywid.Searchable):
         if not self.app.input_buffer:
             activation = urwid.command_map[key] == keymap.ACTIVATE
             key = super().keypress(size, key)
-            if (key is None and activation and self.search_query
+            if (key is None and activation and self.search_pattern is not None
                     and self.app.frame.body is self):
                 self.refreshSearch()
         keys = self.app.input_buffer + [key]

@@ -468,7 +468,7 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
         for key in unseen_keys:
             row = self.pr_rows[key]
             del self.pr_rows[key]
-        if self.search_query:
+        if self.search_pattern is not None:
             self.refreshSearch()
 
     def chooseColumns(self):

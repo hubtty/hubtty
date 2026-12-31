@@ -653,7 +653,7 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
             self.listbox.body.remove(chunk.button)
         else:
             chunk.button.update()
-        if self.search_query:
+        if self.search_pattern is not None:
             self.refreshSearch()
 
     def makeContext(self, diff, old_ln, new_ln, header=False):

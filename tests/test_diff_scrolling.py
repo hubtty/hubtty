@@ -114,7 +114,8 @@ def test_ctrl_z_suspends_without_ending_diff_search(diff_view, suspend_loop):
 def test_search_navigation_wraps_in_diffs(diff_view, bindings, start, advance, back):
     view = diff_view
     view.app.config.keymap = keymap.KeyMap(bindings)
-    for key in (start, *'new 2', 'enter'):
+    view.app.config.search_case = 'insensitive'
+    for key in (start, *'NEW 2', 'enter'):
         assert view.keypress(SIZE, key) is None
     first, second, *_, penultimate, last = view.results
     for key, position in ((back, last), (back, penultimate), (advance, last),

@@ -200,6 +200,19 @@ A configured ``keymap`` takes precedence over the command-line option.
 **keymap**
   Set the default keymap.
 
+.. _search-case:
+
+In-screen search
+++++++++++++++++
+
+**search-case**
+  Controls case matching in in-screen search, independently of the keymap.
+  Use ``sensitive`` (the default) to match case exactly, ``insensitive`` to
+  ignore case, or ``smartcase`` to match case exactly only when the query
+  contains an uppercase letter. For example, with ``smartcase``, ``readme``
+  matches ``README`` but ``Readme`` does not. This setting does not affect
+  pull request queries (``Ctrl+O``).
+
 Commentlinks
 ++++++++++++
 

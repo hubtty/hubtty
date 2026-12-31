@@ -41,7 +41,7 @@ def test_search_highlights_preserve_link_markup_and_activation():
     urwid.connect_signal(link, 'selected', selected)
     text = mywid.HyperText([link, ('bold', 'aba'), ' tail'])
 
-    assert text.search('aba', 'search-result')
+    assert text.search(mywid.compileSearchPattern('ABA', 'insensitive'), 'search-result')
     assert text.search_offsets == [0, 2]
     assert text.get_text()[1][0] == ('search-result', 5)
     text.focusFirstItem()

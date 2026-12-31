@@ -127,6 +127,30 @@ def test_search_navigation_wraps_in_lists(list_view, bindings, start, advance, b
         assert view.listbox.focus_position == position
 
 
+@pytest.mark.parametrize('mode,lowercase,mixed_case', [
+    ('sensitive', [0], [1]),
+    ('insensitive', [0, 1, 2], [0, 1, 2]),
+    ('smartcase', [0, 1, 2], [1]),
+])
+def test_list_search_case(list_view, mode, lowercase, mixed_case):
+    view = list_view
+    view.title = 'Results'
+    view.app.config.keymap = keymap.KeyMap({})
+    view.app.config.search_case = mode
+    view.app.suspend_fallback_key = None
+    view.listbox.body.extend(mywid.SearchableText(text) for text in (
+        'é.a', 'É.a', 'É.A', 'Éxa',
+    ))
+    for query, results in (('é.a', lowercase), ('É.a', mixed_case)):
+        for key in ('ctrl s', *query, 'enter'):
+            assert view.keypress(SIZE, key) is None
+        assert view.results == results
+        for position in results:
+            assert view.keypress(SIZE, 'f3') is None
+            assert view.listbox.focus_position == position
+            assert view.listbox.focus.get_text()[1] == [('search-result', 3)]
+
+
 def test_f3_custom_command_only_runs_without_a_query(list_view):
     view = list_view
     view.title = 'Results'
@@ -315,7 +339,8 @@ def test_pr_search_reveals_matches_inside_wrapped_content(searchable_pr, width, 
                              message='Inline Needle comment')
     view.listbox.body.append(pr_message(view.app, 'Review body', draft=False, comments=[inline]))
     size = (width, 8)
-    for key in (start, *'Needle', 'enter'):
+    view.app.config.search_case = 'smartcase'
+    for key in (start, *'needle', 'enter'):
         assert view.keypress(size, key) is None
     for expected in ('Needle-branch', 'First Needle description', 'Second Needle description',
                      'Needle commit', 'Inline Needle comment', 'Needle-branch'):
