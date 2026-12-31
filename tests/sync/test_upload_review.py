@@ -91,6 +91,7 @@ def _make_env(event, body, draft_comments=None):
     pr.held = False
     pr.draft_approvals = [approval]
     pr.commits = [commit]
+    pr.author = None
 
     # Wire commit → PR
     commit.pull_request = pr
@@ -98,6 +99,7 @@ def _make_env(event, body, draft_comments=None):
     # -- Session --
     session = MagicMock()
     session.getMessage = Mock(return_value=message)
+    session.getOwnAccount = Mock(return_value=None)
 
     # -- App / DB --
     app = Mock()
@@ -196,6 +198,147 @@ class TestUploadReviewTaskEmptyBody:
         sync.post.assert_called_once()
         data = sync.post.call_args[0][1]
         assert data['comments'][0]['side'] == 'LEFT'
+
+
+class TestUploadReviewTaskSelfReview:
+    """GitHub rejects APPROVE / REQUEST_CHANGES on one's own pull request."""
+
+    def _set_own_author(self, session, body_owner='me'):
+        own = Mock()
+        own.key = 10
+        own.username = 'me'
+        author = Mock()
+        author.key = 10 if body_owner == 'me' else 99
+        author.username = body_owner
+        session.getOwnAccount.return_value = own
+        return own, author
+
+    @pytest.mark.parametrize('event', ['APPROVE', 'REQUEST_CHANGES'])
+    def test_self_approval_with_message_posted_as_comment(self, event):
+        sync, session = _make_env(event, 'LGTM anyway')
+        _, author = self._set_own_author(session)
+        session.getMessage.return_value.commit.pull_request.author = author
+
+        _run(sync)
+
+        sync.post.assert_called_once()
+        data = sync.post.call_args[0][1]
+        assert data['event'] == 'COMMENT'
+        assert data['body'] == 'LGTM anyway'
+        sync.app.queueError.assert_called_once()
+
+    def test_self_approval_empty_body_does_not_post_or_fail(self):
+        sync, session = _make_env('APPROVE', '')
+        _, author = self._set_own_author(session)
+        session.getMessage.return_value.commit.pull_request.author = author
+
+        _run(sync)
+
+        # Without a body or inline comments, an empty COMMENT review is a
+        # no-op on GitHub and must be skipped rather than triggering a 422.
+        sync.post.assert_not_called()
+        sync.submitTask.assert_called_once()
+        sync.app.queueError.assert_called_once()
+
+    def test_self_review_by_username_case_insensitive(self):
+        sync, session = _make_env('APPROVE', 'note')
+        _, author = self._set_own_author(session, body_owner='Me')
+        author.key = 999
+        session.getMessage.return_value.commit.pull_request.author = author
+
+        _run(sync)
+
+        assert sync.post.call_args[0][1]['event'] == 'COMMENT'
+
+    def test_other_authors_approval_untouched(self):
+        sync, session = _make_env('APPROVE', 'LGTM')
+        _, author = self._set_own_author(session, body_owner='someone-else')
+        session.getMessage.return_value.commit.pull_request.author = author
+
+        _run(sync)
+
+        assert sync.post.call_args[0][1]['event'] == 'APPROVE'
+        sync.app.queueError.assert_not_called()
+
+    def test_self_comment_not_flagged_as_downgrade(self):
+        sync, session = _make_env('COMMENT', 'just a note')
+        _, author = self._set_own_author(session)
+        session.getMessage.return_value.commit.pull_request.author = author
+
+        _run(sync)
+
+        assert sync.post.call_args[0][1]['event'] == 'COMMENT'
+        sync.app.queueError.assert_not_called()
+
+
+@pytest.fixture
+def self_review_database(mock_app, tmp_path):
+    database = Database(mock_app, f'sqlite:///{tmp_path / "self-review.db"}', None)
+    try:
+        with database.getSession() as session:
+            own = session.createAccount(1, username='me')
+            session.setOwnAccount(own)
+            other = session.createAccount(2, username='other')
+            repo = session.createRepository('owner/repo')
+            now = datetime.datetime.now(datetime.timezone.utc)
+            keys = {}
+            for name, author in (('own', own), ('other', other)):
+                pr = repo.createPullRequest(
+                    id=100 if name == 'own' else 200, author=author,
+                    number=1 if name == 'own' else 2, branch='main',
+                    pr_id=f'owner/repo/pulls/{1 if name == "own" else 2}',
+                    title='Test PR', body='', created=now, updated=now,
+                    state='open', additions=0, deletions=0,
+                    html_url='https://github.com/owner/repo/pull/1',
+                    merged=False, mergeable=True)
+                commit = pr.createCommit('subject', 'b' * 40 if name == 'own' else SHA, 'a' * 40)
+                pr.createApproval(own, 'APPROVE', commit.sha, draft=True)
+                msg = pr.createMessage(commit.key, None, own, now, 'Looks good to me', draft=True, pending=True)
+                keys[name] = (pr.pr_id, msg.key)
+        yield database, keys
+    finally:
+        database.session.remove()
+        database.engine.dispose()
+
+
+def test_self_review_integration_end_to_end(mock_app, self_review_database, monkeypatch):
+    """Self-approve must clear local pending state instead of 422-ing forever."""
+    database, keys = self_review_database
+    mock_app.db = database
+
+    # SyncPullRequestTask.run so no network calls happen during held check.
+    monkeypatch.setattr(SyncPullRequestTask, 'run', lambda self, sync: None)
+    monkeypatch.setattr(SyncPullRequestTask, 'results', [], raising=False)
+
+    posts = []
+
+    def fake_post(path, data):
+        posts.append((path, data))
+        if data.get('event') in ('APPROVE', 'REQUEST_CHANGES') and \
+                'owner/repo/pulls/1' in path:
+            raise Exception('Received 422 status code: Can not approve your own pull request')
+        return {}
+
+    sync = Mock()
+    sync.app = mock_app
+    sync.post = Mock(side_effect=fake_post)
+    sync.submitTask = Mock()
+
+    own_pr_id, own_msg_key = keys['own']
+    UploadReviewTask(own_msg_key).run(sync)
+
+    # Posted as COMMENT with the message body preserved
+    assert len(posts) == 1
+    assert posts[0][1]['event'] == 'COMMENT'
+    assert posts[0][1]['body'] == 'Looks good to me'
+
+    # Local draft approvals and pending messages must be gone
+    with database.getSession() as session:
+        pr = session.getPullRequestByPullRequestID(own_pr_id)
+        assert list(pr.draft_approvals) == []
+        assert session.getMessage(own_msg_key) is None
+        # The other author's PR still has its pending message queued.
+        assert len(list(session.getPendingMessages())) == 1
 
 
 def _make_merge_env(merge_method, commit_title=None, commit_message=None,

@@ -213,6 +213,19 @@ class UploadReviewTask(Task):
                 )
                 return
             pr_id = pr.pr_id
+            own_account = session.getOwnAccount()
+            own_login = (
+                own_account.username
+                if own_account is not None
+                else None
+            )
+            author_login = pr.author.username if pr.author else None
+            is_own_pr = (
+                (pr.author is not None and own_account is not None
+                 and pr.author.key == own_account.key)
+                or (author_login and own_login
+                    and author_login.lower() == own_login.lower())
+            )
 
             # Create one review per commit that has comments. Not ideal but
             # better than nothing. I wished it was possible to post only one
@@ -224,6 +237,15 @@ class UploadReviewTask(Task):
             for approval in pr.draft_approvals:
                 event = approval.state
                 session.delete(approval)
+
+            # GitHub rejects APPROVE and REQUEST_CHANGES reviews on one's
+            # own pull request with 422. Post the review body and inline
+            # comments as a plain COMMENT instead so they aren't lost.
+            self_review_downgraded = False
+            if (is_own_pr and event in ('APPROVE', 'APPROVED',
+                                        'REQUEST_CHANGES', 'CHANGES_REQUESTED')):
+                event = 'COMMENT'
+                self_review_downgraded = True
 
             for commit in pr.commits:
                 data = dict(commit_id=commit.sha, body='', event=event)
@@ -266,6 +288,19 @@ class UploadReviewTask(Task):
                     break
 
             session.delete(message)
+        if self_review_downgraded:
+            self.log.warning(
+                'Downgraded self-review on %s to a comment: '
+                'GitHub does not allow approving or requesting changes '
+                'on your own pull request',
+                pr_id,
+            )
+            app.queueError(
+                f'GitHub does not allow approving or requesting changes '
+                f'on your own pull request ({pr_id}). Your review body '
+                f'and comments were submitted as a comment instead.',
+                title='Self-review not allowed',
+            )
         sync.submitTask(SyncPullRequestTask(pr_id, priority=self.priority))
 
 
