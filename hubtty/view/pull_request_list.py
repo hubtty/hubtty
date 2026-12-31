@@ -116,9 +116,16 @@ class PullRequestRow(urwid.Button, PullRequestListColumns):
         self.update(pr, categories)
 
     def search(self, search, attribute):
-        matches = [widget.search(search, attribute) for widget in (
-            self.title, self.number, self.repository, self.branch, self.author, self.updated)]
-        return any(matches)
+        matched = False
+        for name, widget in (('Title', self.title), ('Number', self.number),
+                             ('Repository', self.repository), ('Branch', self.branch),
+                             ('Author', self.author), ('Updated', self.updated)):
+            if name in self.enabled_columns:
+                if widget.search(search, attribute):
+                    matched = True
+            else:
+                widget.search(None, None)
+        return matched
 
     def _makeSizeGraph(self, added, removed):
         # Removed is a red graph on top, added is a green graph on bottom.
@@ -487,10 +494,12 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
                     cols -= colinfo.spacing
                 else:
                     self.enabled_columns.discard(colinfo.name)
-        if currently_enabled_columns != self.enabled_columns:
-            self.header.updateColumns()
-            for key, value in self.pr_rows.items():
-                value.updateColumns()
+        if currently_enabled_columns == self.enabled_columns:
+            return False
+        self.header.updateColumns()
+        for row in self.pr_rows.values():
+            row.updateColumns()
+        return True
 
     def getQueryString(self):
         if self.repository_key is not None:
@@ -577,7 +586,8 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
         return key
 
     def onResize(self):
-        self.chooseColumns()
+        if self.chooseColumns() and self.search_pattern is not None:
+            self.refreshSearch()
 
     def handleCommands(self, commands, size):
         if keymap.TOGGLE_LIST_REVIEWED in commands:

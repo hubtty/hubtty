@@ -38,6 +38,30 @@ def list_view(monkeypatch, request):
     return view_class(app, 'state:open') if view_class is PullRequestListView else view_class(app)
 
 
+@pytest.fixture
+def make_pr_list():
+    def make(rows, *, repository_key=None):
+        app = mock_app()
+        app.header = urwid.Text('Header')
+        app.input_buffer = []
+        app.suspend_fallback_key = None
+        app.config.keymap = keymap.KeyMap({})
+        app.config.size_column = {'type': 'graph', 'thresholds': [1, 10, 100, 1000]}
+        app.config.pr_list_options = {'sort-by': 'number', 'reverse': False}
+        app.loop.screen.get_cols_rows.return_value = (120, 10)
+        app.time.side_effect = lambda value: value
+        prs = [SimpleNamespace(
+            key=i, number=i, reviewed=False, hidden=False, starred=False, held=False,
+            title=title, repository=SimpleNamespace(name=repository), author_name='Author',
+            branch=branch, updated=datetime(2025, 1, 1), additions=0, deletions=0,
+            commits=[SimpleNamespace(sha='abc', key=i)], getReviewState=lambda: None,
+        ) for i, (title, repository, branch) in enumerate(rows, start=1)]
+        app.db.getSession.return_value = nullcontext(Mock(getPullRequests=Mock(return_value=prs)))
+        return PullRequestListView(app, 'state:open', repository_key=repository_key)
+
+    return make
+
+
 def test_list_wheel_scrolls_over_header_and_rows_without_keyboard_input(list_view):
     view = list_view
     app = view.app
@@ -132,6 +156,66 @@ def test_search_navigation_wraps_in_lists(list_view, bindings, start, advance, b
     view.keypress(SIZE, start)
     assert not view.results
     assert all(not row.get_text()[1] for row in view.listbox.body)
+
+
+@pytest.mark.parametrize('repository_key', [1, None], ids=['single-repo', 'multi-repo'])
+def test_pr_list_search_ignores_hidden_repository_column(make_pr_list, repository_key):
+    rows = [('Fix pagination', 'gophercloud/gophercloud', 'main'),
+            ('Update gopher examples', 'gophercloud/gophercloud', 'main')]
+    if repository_key is None:
+        rows.append(('Fix logging', 'owner/other', 'main'))
+    view = make_pr_list(rows, repository_key=repository_key)
+
+    for key in ('ctrl s', *'gopher', 'enter'):
+        assert view.keypress(SIZE, key) is None
+
+    first, second = view.listbox.body[:2]
+    assert second.title.search_spans
+    if repository_key is None:
+        assert 'Repository' in view.enabled_columns
+        assert view.results == [0, 1]
+        assert first.repository.search_spans
+        assert second.repository.search_spans
+        view.app.status.update.assert_called_with(title='Search: gopher · 2 matches')
+    else:
+        assert 'Repository' not in view.enabled_columns
+        assert view.results == [1]
+        assert not first.repository.search_spans
+        assert not second.repository.search_spans
+        view.app.status.update.assert_called_with(title='Search: gopher · 1 match')
+        assert view.keypress(SIZE, 'f3') is None
+        assert view.listbox.focus is second
+
+
+def test_pr_list_search_refreshes_when_resize_changes_columns(make_pr_list):
+    view = make_pr_list([('Fix pagination', 'owner/project', 'gopher'),
+                         ('Update gopher examples', 'owner/project', 'main')], repository_key=1)
+    first, second = view.listbox.body
+    assert 'Branch' in view.enabled_columns
+    for key in ('ctrl s', *'gopher', 'enter', 'f3'):
+        assert view.keypress(SIZE, key) is None
+    assert view.listbox.focus is first
+    assert first.branch.get_text()[1] == [('current-search-result', 6)]
+    view.app.status.update.assert_called_with(title='Search: gopher · 1 of 2')
+
+    view.app.loop.screen.get_cols_rows.return_value = (52, 10)
+    view.onResize()
+    assert 'Branch' not in view.enabled_columns
+    assert view.results == [1]
+    assert not first.branch.search_spans
+    assert not first.branch.get_text()[1]
+    view.app.status.update.assert_called_with(title='Search: gopher · 1 match')
+    assert view.keypress((52, 10), 'f3') is None
+    assert view.listbox.focus is second
+
+    view.app.loop.screen.get_cols_rows.return_value = (120, 10)
+    view.onResize()
+    assert 'Branch' in view.enabled_columns
+    assert view.results == [0, 1]
+    assert first.branch.get_text()[1] == [('search-result', 6)]
+    view.app.status.update.assert_called_with(title='Search: gopher · 2 of 2')
+    assert view.keypress(SIZE, 'f3') is None
+    assert view.listbox.focus is first
 
 
 @pytest.mark.parametrize('mode,lowercase,mixed_case', [
