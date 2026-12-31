@@ -1,6 +1,8 @@
 # Copyright The Hubtty Authors.
 
+from contextlib import nullcontext
 from functools import partial
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -44,10 +46,17 @@ def test_list_wheel_scrolls_over_header_and_rows_without_keyboard_input(list_vie
     initial_focus = view.listbox.focus
     view.keypress = Mock(side_effect=AssertionError('Wheel input must not dispatch key commands'))
 
-    assert 'Row 00' in view.render(SIZE, focus=True).decoded_text[3]
+    thumb = urwid.ScrollBar.Symbols.FULL_BLOCK
+    initial = view.render(SIZE, focus=True).decoded_text
+    assert 'Row 00' in initial[3] and not any(thumb in line for line in initial)
     assert not wheel(view, urwid.MouseButton.WHEEL_UP, 0)
     assert wheel(view, urwid.MouseButton.WHEEL_DOWN, 2)
-    assert 'Row 01' in view.render(SIZE, focus=True).decoded_text[3]
+    scrolled = view.render(SIZE, focus=True).decoded_text
+    assert 'Row 01' in scrolled[3] and any(thumb in line for line in scrolled[3:])
+    delay, on_idle = app.loop.set_alarm_in.call_args.args
+    assert delay == 1
+    on_idle(app.loop, None)
+    assert view.render(SIZE, focus=True).decoded_text == tuple(line.replace(thumb, ' ') for line in scrolled)
     assert view.listbox.focus is initial_focus
     assert wheel(view, urwid.MouseButton.WHEEL_DOWN, 4)
     assert 'Row 02' in view.render(SIZE, focus=True).decoded_text[3]
@@ -93,6 +102,89 @@ def test_ctrl_z_suspends_without_ending_list_search(list_view, monkeypatch):
     assert view.results == [1]
 
 
+def test_list_scrollbar_supports_track_click_and_drag_even_when_idle():
+    app = mock_app()
+    activate = Mock()
+    rows = [urwid.Button(f'Row {i:02d}', on_press=activate) for i in range(25)]
+    listbox = urwid.ListBox(mywid.IndexedListWalker(rows), wheel='view')
+    viewport = mywid.ActivityScrollBar(listbox, app)
+    size = (20, 6)
+    col = size[0] - 1
+    thumb = urwid.ScrollBar.Symbols.FULL_BLOCK
+    lines = viewport.render(size, focus=True).decoded_text
+    assert not any(thumb in line for line in lines)
+
+    assert viewport.mouse_event(size, 'mouse press', 1, col, size[1] - 1, True)
+    lines = viewport.render(size, focus=True).decoded_text
+    assert 'Row 24' in lines[-1] and thumb in lines[-1]
+    assert viewport.mouse_event(size, 'mouse drag', 1, col, 0, True)
+    assert viewport.mouse_event(size, 'mouse release', 1, col, 0, True)
+    lines = viewport.render(size, focus=True).decoded_text
+    assert 'Row 00' in lines[0] and thumb in lines[0]
+    activate.assert_not_called()
+
+
+def test_scrollbar_ignores_focus_changes_until_keyboard_moves_the_view():
+    app = mock_app()
+    listbox = urwid.ListBox(mywid.IndexedListWalker([urwid.Button(f'Row {i}') for i in range(10)]))
+    viewport = mywid.ActivityScrollBar(listbox, app)
+    size = (20, 4)
+    thumb = urwid.ScrollBar.Symbols.FULL_BLOCK
+    viewport.render(size, focus=True)
+
+    for _ in range(3):
+        viewport.keypress(size, 'down')
+        lines = viewport.render(size, focus=True).decoded_text
+        assert 'Row 0' in lines[0] and not any(thumb in line for line in lines)
+    app.loop.set_alarm_in.assert_not_called()
+
+    viewport.keypress(size, 'down')
+    lines = viewport.render(size, focus=True).decoded_text
+    assert 'Row 1' in lines[0] and any(thumb in line for line in lines)
+    app.loop.set_alarm_in.assert_called_once()
+
+
+@pytest.mark.parametrize('description, fallback', [
+    ('[Details](https://example.invalid/details)', 1),
+    ('Plain description', 0),
+])
+def test_pr_detail_refresh_restores_focus_after_last_check_is_removed(monkeypatch, description, fallback):
+    app = mock_app()
+    app.header = urwid.Text('Header')
+    check = SimpleNamespace(name='CI', url='https://example.invalid/check', message='Passed',
+                            state='success', started=None, finished=None)
+    commit = SimpleNamespace(key=1, sha='abc', checks=[check])
+    pr = Mock(number=1, title='Title', body=description, branch='main', state='open',
+              author_name='Author', commits=[commit], labels=[], approvals=[], messages=[])
+    pr.author.email = None
+    pr.repository.name = 'owner/repo'
+    session = Mock()
+    session.getPullRequest.return_value = pr
+    app.db.getSession.return_value = nullcontext(session)
+    monkeypatch.setattr(PullRequestView, 'checkGitRepo', lambda self: None)
+    monkeypatch.setattr('hubtty.view.pull_request.gitrepo.get_repo', Mock())
+
+    class StubCommitRow(urwid.Text):
+        def __init__(self, app, view, repo, commit):
+            super().__init__('Commit')
+
+        def update(self, commit):
+            pass
+
+    monkeypatch.setattr('hubtty.view.pull_request.CommitRow', StubCommitRow)
+    view = PullRequestView(app, 1)
+    assert view.results.selectable()
+    assert view.grid.contents[fallback][0].selectable()
+    view.grid.focus_position = 3
+    view.render(SIZE, focus=True)
+
+    commit.checks.clear()
+    view.refresh()
+
+    assert not view.results.selectable()
+    assert view.grid.focus_position == fallback
+
+
 def test_pr_detail_wheel_reveals_markdown_without_activating_it(monkeypatch):
     app = mock_app()
     app.header = urwid.Text('Header')
@@ -127,6 +219,52 @@ def test_pr_detail_wheel_reveals_markdown_without_activating_it(monkeypatch):
     view.mouse_event(SIZE, 'mouse press', 1, col, row, True)
     view.mouse_event(SIZE, 'mouse release', 1, col, row, True)
     app.openURL.assert_called_once_with('https://example.invalid/bottom')
+
+
+def test_pr_detail_scrollbar_can_return_to_top_of_clipped_description(monkeypatch):
+    app = mock_app()
+    app.header = urwid.Text('Header')
+    monkeypatch.setattr(PullRequestView, 'checkGitRepo', lambda self: None)
+    monkeypatch.setattr(PullRequestView, 'refresh', lambda self: None)
+    view = PullRequestView(app, 1)
+    description = '\n\n'.join(f'Paragraph {i}' for i in range(30))
+    view.pr_description.set_description('Description heading', description)
+    view.listbox.body.extend(pr_message(app, f'Comment {i}', draft=False) for i in range(30))
+    size = (165, 10)  # Fit the metadata and description side by side.
+    body_size = (size[0] - 1, size[1] - 2)
+    assert view.listbox.require_relative_scroll(body_size)
+    thumb = urwid.ScrollBar.Symbols.FULL_BLOCK
+    col = size[0] - 1
+    top = 2
+
+    rows_max = Mock(wraps=view.listbox.rows_max)
+    monkeypatch.setattr(view.listbox, 'rows_max', rows_max)
+    assert 'Description heading' in view.render(size, focus=True).decoded_text[top]
+    rows_max.assert_not_called()  # The unclipped endpoint still uses indexed geometry.
+    for _ in range(5):
+        assert view.mouse_event(size, 'mouse press', urwid.MouseButton.WHEEL_DOWN, 20, top, True)
+    lines = view.render(size, focus=True).decoded_text
+    assert view.listbox.get_first_visible_pos(body_size, focus=True) == 0
+    assert not any('Description heading' in line for line in lines)
+    thumb_row = next(i for i, line in enumerate(lines) if line[col] == thumb)
+    assert thumb_row > top
+
+    assert view.mouse_event(size, 'mouse press', 1, col, thumb_row, True)
+    for pointer in (top + 2, top + 3, top + 4):
+        assert view.mouse_event(size, 'mouse drag', 1, col, pointer, True)
+        lines = view.render(size, focus=True).decoded_text
+        first = view.listbox.get_first_visible_pos(body_size, focus=True)
+        assert (first == 0) == (pointer == top + 2)
+        assert lines[pointer][col] == thumb
+    assert any('Comment' in line for line in lines)
+
+    assert view.mouse_event(size, 'mouse drag', 1, col, top, True)
+    assert view.mouse_event(size, 'mouse release', 1, col, top, True)
+    rows_max.reset_mock()
+    lines = view.render(size, focus=True).decoded_text
+    assert 'Description heading' in lines[top]
+    assert lines[top][col] == thumb
+    rows_max.assert_not_called()  # Releasing the thumb restores indexed geometry.
 
 
 def test_button_dialog_wheel_reveals_actions_without_keypress():

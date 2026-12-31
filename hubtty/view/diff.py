@@ -488,7 +488,7 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
         repo = gitrepo.get_repo(self.repository_name, self.app.config)
         self._w.contents.append((self.app.header, ('pack', 1)))
         self.file_reminder = self.makeFileReminder()
-        self._w.contents.append((self.file_reminder, ('pack', 1)))
+        self._w.contents.append((urwid.Padding(self.file_reminder, right=1), ('pack', 1)))
         lines = []  # The initial set of lines to display
         if self._commit_summary:
             if self._range_start == self._range_end:
@@ -574,9 +574,10 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
                         lines.remove(button)
                 else:
                     lines += self.makeLines(diff, chunk.lines, comment_lists)
-        listwalker = urwid.SimpleFocusListWalker(lines)
+        listwalker = mywid.IndexedListWalker(lines)
         self.listbox = urwid.ListBox(listwalker, wheel='view')
-        self._w.contents.append((self.listbox, ('weight', 1)))
+        self.viewport = mywid.ActivityScrollBar(self.listbox, self.app)
+        self._w.contents.append((self.viewport, ('weight', 1)))
         self.old_focus = 2
         self.draft_comments = []
         self._w.focus_position = self.old_focus
@@ -718,7 +719,7 @@ class BaseDiffView(urwid.WidgetWrap, mywid.Searchable):
         if key == self.app.suspend_fallback_key:
             # Let an inline editor undo before falling back to terminal suspend.
             old_focus = self.listbox.focus
-            if (not self.app.input_buffer and self._w.focus is self.listbox
+            if (not self.app.input_buffer and self._w.focus is self.viewport
                     and isinstance(old_focus, BaseDiffCommentEdit)):
                 key = super().keypress(size, key)
                 if key is None:

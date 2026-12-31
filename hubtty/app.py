@@ -101,8 +101,8 @@ class SyncTasksDialog(urwid.WidgetWrap, mywid.LineBoxTitlePropertyMixin):
             urwid.Divider(),
             urwid.Columns([('pack', ok_button)]),
         ]
-        listbox = urwid.ListBox(rows)
-        super().__init__(urwid.LineBox(listbox, 'Sync Tasks'))
+        listbox = urwid.ListBox(rows, wheel='view')
+        super().__init__(urwid.LineBox(mywid.ActivityScrollBar(listbox, app), 'Sync Tasks'))
         self.refresh()
 
     def refresh(self):
@@ -756,6 +756,8 @@ class App:
               min_width=20, min_height=8,
               width=None, height=None, *, shrink_to_fit=False):
         self.clearInputBuffer()
+        if isinstance(widget, mywid.ButtonDialog):
+            widget.viewport.app = self
         if width is None:
             width = ('relative', relative_width)
         if height is None:

@@ -257,13 +257,14 @@ class RepositoryListView(urwid.WidgetWrap, mywid.Searchable):
         self.repository_rows = {}
         self.topic_rows = {}
         self.open_topics = set()
-        self.listbox = urwid.ListBox(urwid.SimpleFocusListWalker([]), wheel='view')
+        self.listbox = urwid.ListBox(mywid.IndexedListWalker([]), wheel='view')
         self.header = RepositoryListHeader()
         self.refresh()
         self._w.contents.append((app.header, ('pack', 1)))
         self._w.contents.append((urwid.Divider(),('pack', 1)))
-        self._w.contents.append((urwid.AttrMap(self.header, 'table-header'), ('pack', 1)))
-        self._w.contents.append((self.listbox, ('weight', 1)))
+        header = urwid.AttrMap(urwid.Padding(self.header, right=1), 'table-header')
+        self._w.contents.append((header, ('pack', 1)))
+        self._w.contents.append((mywid.ActivityScrollBar(self.listbox, self.app), ('weight', 1)))
         self._w.focus_position = 3
 
     def interested(self, event):

@@ -14,6 +14,8 @@
 
 """Tests for editor widgets and overlays."""
 
+from unittest.mock import Mock
+
 import pytest
 import urwid
 
@@ -39,7 +41,7 @@ class FakeScreen:
 
 class FakeApp:
     def __init__(self, cols=100, rows=40):
-        self.loop = type('Loop', (), {'screen': FakeScreen(cols, rows)})()
+        self.loop = Mock(spec=urwid.MainLoop, screen=FakeScreen(cols, rows))
 
     def openURL(self, url):
         pass
@@ -241,6 +243,25 @@ def test_growing_edit_box_scrolls_when_caret_can_stay_visible():
     assert edit.edit_pos == len('line 0')
 
 
+def test_growing_edit_box_gutter_displays_position_without_handling_track_gestures():
+    edit = make_edit('\n'.join(f'line {n:02}' for n in range(20)))
+    box = mywid.GrowingEditBox(FakeApp(rows=13), edit)
+    size = (60,)
+    edit.edit_pos = 0
+    box.render(size, focus=True)
+    edit.edit_pos = len(edit.edit_text)
+    before = box.render(size, focus=True)
+    assert 'line 19' in before.decoded_text[-1]
+    assert before.decoded_text[-1][-1] == urwid.ScrollBar.Symbols.FULL_BLOCK
+
+    for event, row in [('mouse press', 0), ('mouse drag', 1), ('mouse release', 1)]:
+        assert not box.mouse_event(size, event, 1, size[0] - 1, row, True)
+    after = box.render(size, focus=True)
+    assert after.decoded_text == before.decoded_text
+    assert after.cursor == before.cursor
+    assert edit.edit_pos == len(edit.edit_text)
+
+
 class TestGrowingEditBoxPreview:
     def test_no_md_always_shows_edit_widget(self):
         app = FakeApp()
@@ -264,6 +285,39 @@ class TestGrowingEditBoxPreview:
 
         box.rows((60,), focus=False)
         assert box._w is box._preview_attrmap
+        assert stub.calls == 1
+
+    def test_reuses_preview_across_layout_passes(self, monkeypatch):
+        stub = StubRenderer()
+        box = mywid.GrowingEditBox(FakeApp(), make_edit('hello world'), md=stub)
+        set_text = Mock(wraps=box.preview_widget.set_text)
+        monkeypatch.setattr(box.preview_widget, 'set_text', set_text)
+
+        for size in ((60,), (25,), (60,)):
+            box.rows(size, focus=False)
+            canvas = box.render(size, focus=False)
+            assert canvas.decoded_text[1].rstrip() == 'PREVIEW: hello world'
+
+        assert stub.calls == 1
+        set_text.assert_called_once()
+
+    def test_refreshes_preview_when_text_or_caption_changes(self):
+        edit = make_edit('hello')
+        stub = StubRenderer()
+        box = mywid.GrowingEditBox(FakeApp(), edit, md=stub)
+        size = (60,)
+        box.rows(size, focus=False)
+        assert box.preview_widget.get_text()[0] == 'Message: \nPREVIEW: hello'
+
+        edit.set_edit_text('updated')
+        box.rows(size, focus=False)
+        assert box.preview_widget.get_text()[0] == 'Message: \nPREVIEW: updated'
+        assert stub.calls == 2
+
+        edit.set_caption('Draft: \n')
+        box.rows(size, focus=False)
+        assert box.preview_widget.get_text()[0] == 'Draft: \nPREVIEW: updated'
+        assert stub.calls == 3
 
     def test_attr_and_focus_attr_override(self):
         app = FakeApp()

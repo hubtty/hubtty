@@ -376,7 +376,7 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
                 colinfo.name not in self.optional_columns):
                 self.enabled_columns.add(colinfo.name)
         self.disabled_columns = set()
-        self.listbox = urwid.ListBox(urwid.SimpleFocusListWalker([]), wheel='view')
+        self.listbox = urwid.ListBox(mywid.IndexedListWalker([]), wheel='view')
         self.repository_key = repository_key
         if 'Repository' not in self.required_columns and repository_key is not None:
             self.enabled_columns.discard('Repository')
@@ -399,8 +399,9 @@ class PullRequestListView(urwid.WidgetWrap, mywid.Searchable):
         self.refresh()
         self._w.contents.append((app.header, ('pack', 1)))
         self._w.contents.append((urwid.Divider(), ('pack', 1)))
-        self._w.contents.append((urwid.AttrMap(self.header, 'table-header'), ('pack', 1)))
-        self._w.contents.append((self.listbox, ('weight', 1)))
+        header = urwid.AttrMap(urwid.Padding(self.header, right=1), 'table-header')
+        self._w.contents.append((header, ('pack', 1)))
+        self._w.contents.append((mywid.ActivityScrollBar(self.listbox, self.app), ('weight', 1)))
         self._w.focus_position = 3
 
     def interested(self, event):

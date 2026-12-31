@@ -199,6 +199,154 @@ def test_review_kill_yank_and_repeated_yank_pop_are_individual_edits(dialog_app)
     assert editor.edit_text == 'abc !'
 
 
+def test_pr_form_scrollbar_hides_after_idle_and_supports_mouse(dialog_app):
+    app, _ = dialog_app
+    alarms = [object() for _ in range(10)]
+    app.loop.set_alarm_in = Mock(side_effect=alarms)
+    app.loop.remove_alarm = Mock()
+    message = '\n'.join(f'Line {i:02d}' for i in range(20))
+    dialog = CloseReopenDialog(app, 'closed', message)
+    dialog.entry.set_edit_pos(0)
+    cancel = Mock()
+    urwid.connect_signal(dialog, 'cancel', cancel)
+    dialog.open()
+    thumb = urwid.ScrollBar.Symbols.FULL_BLOCK
+
+    with app.loop.screen.start():
+        text = draw(app)
+        assert 'Line 00' in text and 'Line 19' in text
+        assert thumb not in text
+
+        text = resize(app, (40, 10))
+        assert 'Line 00' in text and 'Line 19' not in text
+        assert thumb not in text
+        app.loop.set_alarm_in.assert_not_called()
+        lines = app.loop.screen.last_text
+        top = 1
+        col = lines[top].rindex('│') - 1
+        footer = next(row for row, line in enumerate(lines) if '< Close pull request >' in line)
+        bottom = footer - 1
+
+        text = press(app, ('mouse press', 5, col, top))
+        assert thumb in text and all(thumb not in line for line in app.loop.screen.last_text[footer:])
+        text = press(app, ('mouse press', 1, col, bottom), ('mouse release', 1, col, bottom))
+        app.loop.remove_alarm.assert_called_with(alarms[0])
+        assert 'Line 19' in text and 'Line 00' not in text
+        assert '< Close pull request >' in text and '< Cancel >' in text
+        assert app.loop.screen.last_text[bottom][col] == thumb
+        text = press(app, ('mouse press', 1, col, bottom), ('mouse drag', 1, col, top),
+                     ('mouse release', 1, col, top))
+        assert 'Line 00' in text and 'Line 19' not in text
+        assert dialog.entry.edit_text == message and dialog.entry.edit_pos == 0
+        delay, hide_thumb = app.loop.set_alarm_in.call_args.args
+        assert delay == 1
+        hide_thumb(app.loop, None)
+        assert draw(app) == text.replace(thumb, ' ')
+        assert thumb not in press(app, ('mouse press', 4, col, top))  # Already at the top.
+        text = press(app, ('mouse press', 1, col, bottom), ('mouse release', 1, col, bottom))
+        assert 'Line 19' in text and thumb in text
+
+        text = resize(app, (100, 30))
+        assert 'Line 00' in text and 'Line 19' in text
+        assert thumb not in text
+        press(app, 'tab', 'tab', 'enter')
+
+    cancel.assert_called_once_with(dialog)
+
+
+@pytest.mark.parametrize('hover', ['editor', 'track', 'footer', 'border'])
+def test_pr_form_wheel_scrolls_editor_without_moving_cursor(dialog_app, hover):
+    app, _ = dialog_app
+    message = '\n'.join(f'Line {i:02d}' for i in range(18))
+    dialog = CloseReopenDialog(app, 'closed', message)
+    dialog.entry.set_edit_pos(0)
+    dialog.open()
+
+    with app.loop.screen.start():
+        text = resize(app, (40, 10))
+        assert 'Line 00' in text and 'Line 08' not in text
+        lines = app.loop.screen.last_text
+        top = 1
+        track_col = lines[top].rindex('│') - 1
+        footer = next(row for row, line in enumerate(lines) if '< Close pull request >' in line)
+        col, row = {
+            'editor': (track_col - 5, top + 1),
+            'track': (track_col, top + 1),
+            'footer': (track_col - 5, footer),
+            'border': (track_col + 1, top + 1),
+        }[hover]
+
+        text = press(app, *[('mouse press', 5, col, row)] * 5)
+        assert 'Line 08' in text and 'Line 00' not in text
+        assert '< Close pull request >' in text and '< Cancel >' in text
+        text = press(app, *[('mouse press', 5, col, row)] * 30)
+        assert 'Line 17' in text
+        text = press(app, *[('mouse press', 4, col, row)] * 30)
+        assert 'Line 00' in text and 'Line 08' not in text
+        assert dialog.entry.edit_text == message and dialog.entry.edit_pos == 0
+
+
+def test_pr_form_wheel_scrolls_preview_without_taking_focus_from_footer(dialog_app):
+    app, _ = dialog_app
+    message = '\n\n'.join(f'**Line {i:02d}**' for i in range(20))
+    dialog = CloseReopenDialog(app, 'closed', message)
+    dialog.entry.set_edit_pos(0)
+    cancel = Mock()
+    urwid.connect_signal(dialog, 'cancel', cancel)
+    dialog.open()
+
+    with app.loop.screen.start():
+        resize(app, (40, 10))
+        text = press(app, 'tab', 'tab')
+        assert 'Line 00' in text and '**Line 00**' not in text
+        col, row = app.loop.screen.canvases[-1].cursor
+        assert '< Cancel >' in app.loop.screen.last_text[row]
+
+        text = press(app, *[('mouse press', 5, col, row)] * 50)
+        assert 'Line 19' in text and '**Line 19**' not in text
+        assert app.loop.screen.canvases[-1].cursor == (col, row)
+        press(app, 'enter')
+
+    cancel.assert_called_once_with(dialog)
+
+
+@pytest.mark.parametrize('overflow', [False, True], ids=['blank-gutter', 'scrolling-preview'])
+def test_pr_form_track_keeps_cancel_focused(dialog_app, overflow):
+    app, _ = dialog_app
+    last_line = 19 if overflow else 0
+    message = '\n\n'.join(f'**Line {i:02d}**' for i in range(last_line + 1))
+    dialog = CloseReopenDialog(app, 'closed', message)
+    dialog.entry.set_edit_pos(0)
+    cancel = Mock()
+    urwid.connect_signal(dialog, 'cancel', cancel)
+    dialog.open()
+
+    with app.loop.screen.start():
+        resize(app, (40, 10))
+        text = press(app, 'tab', 'tab')
+        assert 'Line 00' in text and '**Line 00**' not in text
+        cursor = app.loop.screen.canvases[-1].cursor
+        lines = app.loop.screen.last_text
+        assert '< Cancel >' in lines[cursor[1]]
+        top = next(i for i, line in enumerate(lines) if 'Message:' in line)
+        col = lines[top].rindex('│') - 1
+        bottom = next(i for i, line in enumerate(lines) if '< Close pull request >' in line) - 1
+
+        text = press(app, ('mouse press', 1, col, bottom), ('mouse release', 1, col, bottom))
+        assert f'Line {last_line:02d}' in text and '**' not in text
+        assert app.loop.screen.canvases[-1].cursor == cursor
+        if overflow:
+            assert 'Line 00' not in text
+            text = press(app, ('mouse press', 1, col, bottom), ('mouse drag', 1, col - 1, top),
+                         ('mouse release', 1, col - 1, top))
+            assert 'Line 00' in text and '**' not in text
+            assert app.loop.screen.canvases[-1].cursor == cursor
+        press(app, 'enter')
+
+    cancel.assert_called_once_with(dialog)
+    assert dialog.entry.edit_text == message
+
+
 def test_line_edit_dialog_undo_redo_and_submit(dialog_app):
     app, _ = dialog_app
     dialog = mywid.LineEditDialog(app, 'Edit', 'Update the value', 'Value: ',
@@ -456,6 +604,41 @@ def test_review_editor_has_precedence_over_merge_shortcut(dialog_app, compact, k
     pr_view.mergePullRequest.assert_called_once_with()
 
 
+@pytest.mark.parametrize('compact', [False, True])
+@pytest.mark.parametrize(('key', 'tail', 'row_delta'), [('home', 'Second', 0), ('down', 'X', 1)])
+def test_review_cursor_shortcuts_use_wrapped_editor_width(dialog_app, compact, key, tail, row_delta):
+    app, session = dialog_app
+    # At 40 columns, the borders and gutter leave 37 columns for the draft.
+    draft = 'a' * 37 + tail
+    commit = review_commit(session, draft=draft)
+    pr_view = Mock(app=app)
+    button = ReviewButton(SimpleNamespace(pr_view=pr_view, commit_key=commit.key))
+    button.openReview()
+    overlay = app.frame.body
+    editor = button.dialog.message
+
+    with app.loop.screen.start():
+        resize(app, (40, 20))
+        press(app, 'down', 'down', 'down')
+        editor.set_edit_pos(len(draft) if key == 'home' else 0)
+        draw(app)
+        _, row = app.loop.screen.canvases[-1].cursor
+        assert tail in app.loop.screen.canvases[-1].decoded_text[row + row_delta]
+        app.config.keymap.update({'merge-pull-request': key})
+        if compact:
+            resize(app, (40, 5))
+            assert app.loop.screen.canvases[-1].cursor is None
+        press(app, key)
+        pr_view.saveReview.assert_not_called()
+        pr_view.mergePullRequest.assert_not_called()
+        assert app.frame.body is overlay
+        assert editor.edit_pos == 37
+        if compact:
+            resize(app, (40, 20))
+        col, row = app.loop.screen.canvases[-1].cursor
+        assert app.loop.screen.canvases[-1].decoded_text[row][col:].startswith(tail)
+
+
 @pytest.mark.parametrize(('queue', 'allowed', 'action'), [
     (False, True, '< Merge >'), (True, True, '< Add to merge queue >'),
     (False, False, None),
@@ -557,6 +740,37 @@ def test_compact_merge_keeps_focus_on_commit_message(dialog_app):
     pr.createPendingMerge.assert_called_once_with('abcdef0', 'merge', commit_title=None,
                                                   commit_message='First\nSecond')
     app.sync.submitTask.assert_called_once()
+
+
+@pytest.mark.parametrize('form', ['merge', 'review'])
+def test_pr_form_wheel_uses_editor_height_not_markdown_preview_height(dialog_app, form):
+    app, session = dialog_app
+    # The preview hides the HTML comment, but the editor still shows every line.
+    body = 'Message start\n\n<!--\n' + '\n'.join(f'Line {i:02d}' for i in range(30)) + '\n-->\n\nMessage end'
+    if form == 'merge':
+        dialog = MergeDialog(app, mergeable_pr(), message=body)
+        editor, action, tabs = dialog.commit_message, '< Merge >', 5
+    else:
+        commit = review_commit(session, draft=body)
+        dialog = ReviewDialog(app, commit.key)
+        editor, action, tabs = dialog.message, '< Save >', 3
+    editor.set_edit_pos(0)
+    dialog.open()
+
+    with app.loop.screen.start():
+        draw(app)
+        press(app, *['tab'] * tabs)
+        text = resize(app, (80, 18))
+        assert 'Message start' in text and 'Message end' not in text
+        lines = app.loop.screen.last_text
+        row = next(i for i, line in enumerate(lines) if action in line)
+        col = lines[row].index(action)
+        text = press(app, *[('mouse press', 5, col, row)] * 50)
+        assert 'Message end' in text and 'Message start' not in text
+        assert action in text and '< Cancel >' in text
+        text = press(app, *[('mouse press', 4, col, row)] * 50)
+        assert 'Message start' in text and 'Message end' not in text
+        assert editor.edit_pos == 0 and editor.edit_text == body
 
 
 def test_merge_disclosure_preserves_focus_style_and_prefilled_fields(dialog_app):
